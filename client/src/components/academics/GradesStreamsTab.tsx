@@ -1,0 +1,255 @@
+'use client';
+
+import { useCallback, useState } from 'react';
+import { CheckCircle2, Loader2, Pencil, Plus, Sparkles, Trash2, User, Users } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { useAsync } from '@/hooks/useAsync';
+import { academicsApi, getErrorMessage } from '@/lib/api';
+import {
+  CURRICULUM_LEVELS,
+  CURRICULUM_LEVEL_HINTS,
+  CURRICULUM_LEVEL_LABELS,
+  type Grade,
+  type Stream,
+} from '@/types';
+import { ConfirmDialog, ErrorAlert } from './shared';
+import { StreamDialog } from './StreamDialog';
+
+function SeedButton({
+  prominent,
+  seeding,
+  onSeed,
+}: {
+  prominent?: boolean;
+  seeding: boolean;
+  onSeed: () => void;
+}) {
+  return (
+    <Button
+      onClick={onSeed}
+      disabled={seeding}
+      variant={prominent ? 'default' : 'outline'}
+      className={prominent ? 'h-12 px-6 text-base font-semibold' : 'h-10'}
+    >
+      {seeding ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+      {prominent ? 'Auto-Setup CBE Curriculum' : 'Re-run CBE setup'}
+    </Button>
+  );
+}
+
+export function GradesStreamsTab({ canWrite, canSeed }: { canWrite: boolean; canSeed: boolean }) {
+  const fetcher = useCallback(async () => {
+    const [grades, streams, teachers] = await Promise.all([
+      academicsApi.listGrades(),
+      academicsApi.listStreams(),
+      canWrite ? academicsApi.listTeachers() : Promise.resolve([]),
+    ]);
+    return { grades, streams, teachers };
+  }, [canWrite]);
+  const { data, loading, error, reload } = useAsync(fetcher);
+
+  const [seeding, setSeeding] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<{ open: boolean; stream: Stream | null; gradeId?: string }>({
+    open: false,
+    stream: null,
+  });
+  const [toDelete, setToDelete] = useState<Stream | null>(null);
+
+  async function seed() {
+    setSeeding(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const res = await academicsApi.seedCbe();
+      const { grades, learningAreas } = res.data;
+      setNotice(
+        grades.created + learningAreas.created === 0
+          ? 'Your CBE curriculum was already set up — nothing new to add.'
+          : `Added ${grades.created} grade${grades.created === 1 ? '' : 's'} and ${learningAreas.created} learning area${learningAreas.created === 1 ? '' : 's'}.`,
+      );
+      reload();
+    } catch (err) {
+      setActionError(getErrorMessage(err));
+    } finally {
+      setSeeding(false);
+    }
+  }
+
+  if (loading && !data) {
+    return (
+      <div className="flex items-center justify-center gap-2 py-16 text-sm text-slate-500">
+        <Loader2 className="size-4 animate-spin" /> Loading grades…
+      </div>
+    );
+  }
+
+  const grades = data?.grades ?? [];
+  const streams = data?.streams ?? [];
+  const teachers = data?.teachers ?? [];
+  const streamsByGrade = new Map<string, Stream[]>();
+  streams.forEach((s) => streamsByGrade.set(s.gradeId, [...(streamsByGrade.get(s.gradeId) ?? []), s]));
+
+  return (
+    <div className="space-y-4">
+      <ErrorAlert message={error ?? actionError} />
+      {notice && (
+        <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+          <CheckCircle2 className="size-4 shrink-0" /> {notice}
+        </div>
+      )}
+
+      {grades.length === 0 ? (
+        <Card className="items-center gap-3 bg-white px-6 py-14 text-center">
+          <span className="flex size-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600">
+            <Sparkles className="size-7" />
+          </span>
+          <h3 className="text-lg font-semibold text-slate-900">Set up your CBE curriculum in one click</h3>
+          <p className="max-w-md text-sm text-slate-500">
+            We’ll create the grades for the levels your school offers (PP1 – Grade 9) and the official KICD learning areas
+            for each level. Safe to run more than once.
+          </p>
+          {canSeed ? (
+            <SeedButton prominent seeding={seeding} onSeed={() => void seed()} />
+          ) : (
+            <p className="text-sm font-medium text-amber-700">Ask your School Admin to run the CBE setup.</p>
+          )}
+        </Card>
+      ) : (
+        <>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-slate-500">
+              {grades.length} grades · {streams.length} stream{streams.length === 1 ? '' : 's'}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {canSeed && <SeedButton seeding={seeding} onSeed={() => void seed()} />}
+              {canWrite && (
+                <Button className="h-10 font-semibold" onClick={() => setDialog({ open: true, stream: null })}>
+                  <Plus className="size-4" /> Add stream
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid gap-4 xl:grid-cols-2">
+            {CURRICULUM_LEVELS.map((level) => {
+              const levelGrades = grades.filter((g: Grade) => g.level === level);
+              if (levelGrades.length === 0) return null;
+              return (
+                <Card key={level} className="gap-0 bg-white p-0">
+                  <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-4 py-3">
+                    <div>
+                      <h3 className="font-semibold text-slate-900">{CURRICULUM_LEVEL_LABELS[level]}</h3>
+                      <p className="text-xs text-slate-500">{CURRICULUM_LEVEL_HINTS[level]}</p>
+                    </div>
+                    <Badge variant="secondary">{levelGrades.length} grades</Badge>
+                  </div>
+
+                  <ul className="divide-y divide-slate-100">
+                    {levelGrades.map((grade) => {
+                      const gStreams = streamsByGrade.get(grade._id) ?? [];
+                      return (
+                        <li key={grade._id} className="space-y-2 p-4">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-slate-900">{grade.name}</span>
+                            {canWrite && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-8 text-emerald-700 hover:text-emerald-800"
+                                onClick={() => setDialog({ open: true, stream: null, gradeId: grade._id })}
+                              >
+                                <Plus className="size-3.5" /> Stream
+                              </Button>
+                            )}
+                          </div>
+
+                          {gStreams.length === 0 ? (
+                            <p className="text-xs text-slate-400">No streams — treated as a single class.</p>
+                          ) : (
+                            <ul className="space-y-1.5">
+                              {gStreams.map((s) => (
+                                <li
+                                  key={s._id}
+                                  className="flex items-center gap-3 rounded-lg border border-slate-200 px-3 py-2"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-sm font-medium text-slate-900">
+                                      {grade.name} {s.name}
+                                    </p>
+                                    <p className="flex flex-wrap items-center gap-x-3 text-xs text-slate-500">
+                                      <span className="inline-flex items-center gap-1">
+                                        <User className="size-3" />
+                                        {s.classTeacher ? (
+                                          `${s.classTeacher.firstName} ${s.classTeacher.lastName}`
+                                        ) : (
+                                          <span className="text-amber-600">No class teacher</span>
+                                        )}
+                                      </span>
+                                      <span className="inline-flex items-center gap-1">
+                                        <Users className="size-3" /> Capacity {s.capacity}
+                                      </span>
+                                    </p>
+                                  </div>
+                                  {canWrite && (
+                                    <div className="flex shrink-0">
+                                      <Button
+                                        variant="ghost"
+                                        size="icon-sm"
+                                        aria-label={`Edit ${s.name}`}
+                                        onClick={() => setDialog({ open: true, stream: s })}
+                                      >
+                                        <Pencil className="size-4" />
+                                      </Button>
+                                      <Button
+                                        variant="ghost"
+                                        size="icon-sm"
+                                        aria-label={`Delete ${s.name}`}
+                                        className="text-red-600 hover:text-red-700"
+                                        onClick={() => setToDelete(s)}
+                                      >
+                                        <Trash2 className="size-4" />
+                                      </Button>
+                                    </div>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </Card>
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      <StreamDialog
+        open={dialog.open}
+        onOpenChange={(open) => setDialog((d) => ({ ...d, open }))}
+        grades={grades}
+        teachers={teachers}
+        stream={dialog.stream}
+        defaultGradeId={dialog.gradeId}
+        onSaved={reload}
+      />
+
+      <ConfirmDialog
+        open={!!toDelete}
+        onOpenChange={(open) => !open && setToDelete(null)}
+        title={`Delete stream “${toDelete?.name ?? ''}”?`}
+        description="The stream will be removed from its grade. This cannot be undone."
+        onConfirm={async () => {
+          await academicsApi.deleteStream(toDelete!._id);
+          reload();
+        }}
+      />
+    </div>
+  );
+}

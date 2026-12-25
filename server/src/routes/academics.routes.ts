@@ -1,0 +1,91 @@
+import { Router } from 'express';
+import { ACADEMIC_WRITE_ROLES, STAFF_ROLES } from '../constants';
+import { seedCbe } from '../controllers/academics.controller';
+import {
+  activateYear,
+  createYear,
+  deleteYear,
+  getCurrent,
+  getYear,
+  listYears,
+  updateYear,
+} from '../controllers/academicYear.controller';
+import {
+  createGrade,
+  createStream,
+  deleteGrade,
+  deleteStream,
+  getGrade,
+  listGrades,
+  listStreams,
+  listTeachers,
+  updateStream,
+} from '../controllers/grade.controller';
+import {
+  addStrand,
+  createLearningArea,
+  deleteLearningArea,
+  deleteStrand,
+  getLearningArea,
+  listLearningAreas,
+  updateLearningArea,
+  updateStrand,
+} from '../controllers/learningArea.controller';
+import { authorize, protect, requireTenant } from '../middleware/auth.middleware';
+import { validateBody } from '../middleware/error.middleware';
+import {
+  activateYearSchema,
+  createGradeSchema,
+  createLearningAreaSchema,
+  createStreamSchema,
+  createYearSchema,
+  strandSchema,
+  updateLearningAreaSchema,
+  updateStreamSchema,
+  updateYearSchema,
+} from '../validators/academics.validators';
+
+const router = Router();
+
+// Every route: valid JWT + an active school. schoolId comes from the token (see utils/tenant.ts).
+router.use(protect, requireTenant);
+
+const read = authorize(...STAFF_ROLES);
+const write = authorize(...ACADEMIC_WRITE_ROLES);
+
+// ---- One-click CBE setup (SCHOOL_ADMIN only)
+router.post('/seed-cbe', authorize('SCHOOL_ADMIN'), seedCbe);
+
+// ---- Academic years & terms
+router.get('/current', read, getCurrent);
+router.get('/years', read, listYears);
+router.get('/years/:id', read, getYear);
+router.post('/years', write, validateBody(createYearSchema), createYear);
+router.patch('/years/:id', write, validateBody(updateYearSchema), updateYear);
+router.delete('/years/:id', write, deleteYear);
+router.post('/years/:id/activate', write, validateBody(activateYearSchema), activateYear);
+
+// ---- Grades
+router.get('/grades', read, listGrades);
+router.get('/grades/:id', read, getGrade);
+router.post('/grades', write, validateBody(createGradeSchema), createGrade);
+router.delete('/grades/:id', write, deleteGrade);
+
+// ---- Streams
+router.get('/teachers', write, listTeachers);
+router.get('/streams', read, listStreams);
+router.post('/streams', write, validateBody(createStreamSchema), createStream);
+router.patch('/streams/:id', write, validateBody(updateStreamSchema), updateStream);
+router.delete('/streams/:id', write, deleteStream);
+
+// ---- Learning areas, strands & sub-strands
+router.get('/learning-areas', read, listLearningAreas);
+router.get('/learning-areas/:id', read, getLearningArea);
+router.post('/learning-areas', write, validateBody(createLearningAreaSchema), createLearningArea);
+router.patch('/learning-areas/:id', write, validateBody(updateLearningAreaSchema), updateLearningArea);
+router.delete('/learning-areas/:id', write, deleteLearningArea);
+router.post('/learning-areas/:id/strands', write, validateBody(strandSchema), addStrand);
+router.patch('/learning-areas/:id/strands/:strandId', write, validateBody(strandSchema), updateStrand);
+router.delete('/learning-areas/:id/strands/:strandId', write, deleteStrand);
+
+export default router;

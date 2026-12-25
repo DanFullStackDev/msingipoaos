@@ -1,12 +1,22 @@
 import axios, { AxiosError } from 'axios';
 import { useAuthStore } from '@/store/authStore';
 import type {
+  AcademicYear,
   ApiEnvelope,
   AuthUser,
+  CurrentAcademicContext,
+  CurriculumLevel,
+  Grade,
+  LearningArea,
   LoginResponse,
   OnboardSchoolPayload,
   School,
   SchoolSummary,
+  SeedCbeResult,
+  Stream,
+  TeacherOption,
+  TermName,
+  YearPayload,
 } from '@/types';
 
 const baseURL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:5000/api/v1';
@@ -77,4 +87,58 @@ export const schoolsApi = {
     const { data } = await api.post<ApiEnvelope<{ school: School }>>('/schools', payload);
     return data.data.school;
   },
+};
+
+// ---- Academics (Sprint 2). The server derives schoolId from the JWT; we never send it.
+
+type StreamInput = { gradeId?: string; name?: string; capacity?: number; classTeacherId?: string | null };
+type StrandInput = { name: string; subStrands: string[] };
+type LearningAreaInput = { name: string; code: string; level: CurriculumLevel; isCore: boolean };
+
+export const academicsApi = {
+  current: async () => (await api.get<ApiEnvelope<CurrentAcademicContext>>('/academics/current')).data.data,
+
+  // years
+  listYears: async () => (await api.get<ApiEnvelope<{ years: AcademicYear[] }>>('/academics/years')).data.data.years,
+  createYear: async (payload: YearPayload) =>
+    (await api.post<ApiEnvelope<{ year: AcademicYear }>>('/academics/years', payload)).data.data.year,
+  updateYear: async (id: string, payload: Partial<YearPayload> & { status?: 'ACTIVE' | 'ARCHIVED' }) =>
+    (await api.patch<ApiEnvelope<{ year: AcademicYear }>>(`/academics/years/${id}`, payload)).data.data.year,
+  deleteYear: async (id: string) => void (await api.delete(`/academics/years/${id}`)),
+  activateYear: async (id: string, termName?: TermName) =>
+    (await api.post<ApiEnvelope<{ year: AcademicYear }>>(`/academics/years/${id}/activate`, { termName })).data.data.year,
+
+  // grades & streams
+  seedCbe: async () => (await api.post<ApiEnvelope<SeedCbeResult> & { message: string }>('/academics/seed-cbe')).data,
+  listGrades: async () => (await api.get<ApiEnvelope<{ grades: Grade[] }>>('/academics/grades')).data.data.grades,
+  listStreams: async () => (await api.get<ApiEnvelope<{ streams: Stream[] }>>('/academics/streams')).data.data.streams,
+  listTeachers: async () =>
+    (await api.get<ApiEnvelope<{ teachers: TeacherOption[] }>>('/academics/teachers')).data.data.teachers,
+  createStream: async (payload: StreamInput) =>
+    (await api.post<ApiEnvelope<{ stream: Stream }>>('/academics/streams', payload)).data.data.stream,
+  updateStream: async (id: string, payload: StreamInput) =>
+    (await api.patch<ApiEnvelope<{ stream: Stream }>>(`/academics/streams/${id}`, payload)).data.data.stream,
+  deleteStream: async (id: string) => void (await api.delete(`/academics/streams/${id}`)),
+
+  // learning areas, strands, sub-strands
+  listLearningAreas: async () =>
+    (await api.get<ApiEnvelope<{ learningAreas: LearningArea[] }>>('/academics/learning-areas')).data.data.learningAreas,
+  createLearningArea: async (payload: LearningAreaInput) =>
+    (await api.post<ApiEnvelope<{ learningArea: LearningArea }>>('/academics/learning-areas', payload)).data.data
+      .learningArea,
+  updateLearningArea: async (id: string, payload: Partial<Omit<LearningAreaInput, 'level'>>) =>
+    (await api.patch<ApiEnvelope<{ learningArea: LearningArea }>>(`/academics/learning-areas/${id}`, payload)).data
+      .data.learningArea,
+  deleteLearningArea: async (id: string) => void (await api.delete(`/academics/learning-areas/${id}`)),
+  addStrand: async (laId: string, payload: StrandInput) =>
+    (await api.post<ApiEnvelope<{ learningArea: LearningArea }>>(`/academics/learning-areas/${laId}/strands`, payload))
+      .data.data.learningArea,
+  updateStrand: async (laId: string, strandId: string, payload: StrandInput) =>
+    (await api.patch<ApiEnvelope<{ learningArea: LearningArea }>>(
+      `/academics/learning-areas/${laId}/strands/${strandId}`,
+      payload,
+    )).data.data.learningArea,
+  deleteStrand: async (laId: string, strandId: string) =>
+    (await api.delete<ApiEnvelope<{ learningArea: LearningArea }>>(`/academics/learning-areas/${laId}/strands/${strandId}`))
+      .data.data.learningArea,
 };

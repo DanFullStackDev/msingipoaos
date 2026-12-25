@@ -5,6 +5,7 @@ import morgan from 'morgan';
 import { env } from './config/env';
 import authRoutes from './routes/auth.routes';
 import schoolRoutes from './routes/school.routes';
+import academicsRoutes from './routes/academics.routes';
 import { errorHandler, notFound } from './middleware/error.middleware';
 
 export function createApp() {
@@ -26,6 +27,7 @@ export function createApp() {
 
   app.use('/api/v1/auth', authRoutes);
   app.use('/api/v1/schools', schoolRoutes);
+  app.use('/api/v1/academics', academicsRoutes);
 
   app.use(notFound);
   app.use(errorHandler);

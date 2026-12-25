@@ -5,7 +5,11 @@ import { useRouter } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Topbar } from '@/components/layout/Topbar';
-import { authApi } from '@/lib/api';
+import { academicsApi, authApi } from '@/lib/api';
+import { useAcademicStore } from '@/store/academicStore';
+import type { Role } from '@/types';
+
+const ACADEMIC_ROLES: Role[] = ['SCHOOL_ADMIN', 'DEPUTY_HEAD', 'BURSAR', 'CLASS_TEACHER', 'SUBJECT_TEACHER'];
 import { useAuthStore } from '@/store/authStore';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
@@ -25,6 +29,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       .then(setProfile)
       .catch(() => undefined);
   }, [hasHydrated, token, setProfile]);
+
+  // Active academic year/term for school staff (shown in the navbar).
+  const role = user?.role;
+  useEffect(() => {
+    if (!hasHydrated || !token || !role || !ACADEMIC_ROLES.includes(role)) return;
+    academicsApi
+      .current()
+      .then((c) => useAcademicStore.getState().setCurrent(c))
+      .catch(() => undefined);
+  }, [hasHydrated, token, role]);
 
   if (!hasHydrated || !token || !user) {
     return (

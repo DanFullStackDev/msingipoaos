@@ -1,10 +1,12 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { LogOut, Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import Link from 'next/link';
+import { CalendarDays, LogOut, Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ROLE_LABELS } from '@/types';
+import { useAcademicStore } from '@/store/academicStore';
 import { useAuthStore } from '@/store/authStore';
 import { useUiStore } from '@/store/uiStore';
 
@@ -13,9 +15,11 @@ export function Topbar() {
   const { user, school, logout } = useAuthStore();
   const { sidebarCollapsed, toggleSidebarCollapsed, setMobileSidebarOpen } = useUiStore();
 
+  const academic = useAcademicStore();
   const title = school?.name ?? 'MsingiPoaOS Platform';
 
   function handleLogout() {
+    useAcademicStore.getState().reset();
     logout();
     router.replace('/login');
   }
@@ -47,6 +51,19 @@ export function Topbar() {
       </div>
 
       <div className="flex items-center gap-3">
+        {academic.loaded &&
+          (academic.current?.year ? (
+            <Badge className="hidden bg-emerald-500 text-white sm:inline-flex" title="Active academic year and term">
+              <CalendarDays /> {academic.current.year.name}
+              {academic.current.term ? ` · ${academic.current.term.name}` : ''}
+            </Badge>
+          ) : (
+            <Link href="/dashboard/academics" className="hidden sm:block">
+              <Badge className="bg-amber-50 text-amber-700 ring-1 ring-amber-200">
+                <CalendarDays /> No active term
+              </Badge>
+            </Link>
+          ))}
         {user && (
           <div className="hidden text-right sm:block">
             <p className="text-sm font-medium leading-tight text-slate-900">
