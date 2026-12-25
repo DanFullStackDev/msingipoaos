@@ -1,0 +1,15 @@
+{
+  "name": "msingipoaos",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MsingiPoaOS - Multi-tenant School Management System for Kenya's CBE curriculum",
+  "scripts": {
+    "dev": "concurrently -n server,client -c blue,green \"npm run dev --prefix server\" \"npm run dev --prefix client\"",
+    "build": "npm run build --prefix server && npm run build --prefix client",
+    "install:all": "npm install && npm install --prefix server && npm install --prefix client",
+    "seed:admin": "npm run seed:admin --prefix server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  }
+}

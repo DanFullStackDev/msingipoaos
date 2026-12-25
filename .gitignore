@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+
+# Environment
+.env
+.env.local
+
+# Build output
+.next/
+dist/
+build/
+
+# OS clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+ehthumbs.db

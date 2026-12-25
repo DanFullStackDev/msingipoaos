@@ -1,0 +1,17 @@
+import { LayoutDashboard, School, type LucideIcon } from 'lucide-react';
+import type { Role } from '@/types';
+
+export interface NavItem {
+  label: string;
+  href: string;
+  icon: LucideIcon;
+  /** If omitted, visible to every authenticated role. */
+  roles?: Role[];
+}
+
+export const NAV_ITEMS: NavItem[] = [
+  { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+  { label: 'Schools', href: '/dashboard/schools', icon: School, roles: ['SUPER_ADMIN'] },
+];
+
+export const navForRole = (role: Role) => NAV_ITEMS.filter((i) => !i.roles || i.roles.includes(role));

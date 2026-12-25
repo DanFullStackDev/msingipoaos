@@ -1,0 +1,46 @@
+'use client';
+
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+import { Loader2 } from 'lucide-react';
+import { Sidebar } from '@/components/layout/Sidebar';
+import { Topbar } from '@/components/layout/Topbar';
+import { authApi } from '@/lib/api';
+import { useAuthStore } from '@/store/authStore';
+
+export default function DashboardLayout({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const { token, user, hasHydrated, setProfile } = useAuthStore();
+
+  // Auth guard
+  useEffect(() => {
+    if (hasHydrated && !token) router.replace('/login');
+  }, [hasHydrated, token, router]);
+
+  // Refresh profile + school context once per mount (401s are handled by the API client).
+  useEffect(() => {
+    if (!hasHydrated || !token) return;
+    authApi
+      .me()
+      .then(setProfile)
+      .catch(() => undefined);
+  }, [hasHydrated, token, setProfile]);
+
+  if (!hasHydrated || !token || !user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center">
+        <Loader2 className="size-6 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-screen overflow-hidden bg-slate-50">
+      <Sidebar />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Topbar />
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">{children}</main>
+      </div>
+    </div>
+  );
+}
