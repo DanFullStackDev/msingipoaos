@@ -2,20 +2,39 @@ import axios, { AxiosError } from 'axios';
 import { useAuthStore } from '@/store/authStore';
 import type {
   AcademicYear,
+  AdmitStudentPayload,
+  AdmitStudentResponse,
   ApiEnvelope,
+  AssignmentsResponse,
   AuthUser,
+  BoardingStatus,
+  CreateAssignmentPayload,
+  CreateStaffPayload,
   CurrentAcademicContext,
   CurriculumLevel,
+  Gender,
   Grade,
   LearningArea,
   LoginResponse,
   OnboardSchoolPayload,
+  PaginatedStudents,
+  ParentOption,
+  PromoteStudentsPayload,
+  PromoteStudentsResult,
+  Role,
   School,
   SchoolSummary,
   SeedCbeResult,
+  StaffMember,
   Stream,
+  Student,
+  StudentSibling,
+  StudentStatus,
+  TeacherAssignment,
   TeacherOption,
   TermName,
+  UpdateStaffPayload,
+  UpdateStudentPayload,
   YearPayload,
 } from '@/types';
 
@@ -141,4 +160,52 @@ export const academicsApi = {
   deleteStrand: async (laId: string, strandId: string) =>
     (await api.delete<ApiEnvelope<{ learningArea: LearningArea }>>(`/academics/learning-areas/${laId}/strands/${strandId}`))
       .data.data.learningArea,
+};
+
+// ---- Staff & Teacher Assignments (Sprint 3)
+
+export const staffApi = {
+  list: async (params?: { role?: Role; search?: string; isActive?: boolean }) =>
+    (await api.get<ApiEnvelope<{ staff: StaffMember[] }>>('/staff', { params })).data.data.staff,
+  create: async (payload: CreateStaffPayload) =>
+    (await api.post<ApiEnvelope<{ staff: StaffMember }>>('/staff', payload)).data.data.staff,
+  update: async (id: string, payload: UpdateStaffPayload) =>
+    (await api.patch<ApiEnvelope<{ staff: StaffMember }>>(`/staff/${id}`, payload)).data.data.staff,
+
+  listAssignments: async (params?: {
+    academicYearId?: string;
+    gradeId?: string;
+    streamId?: string;
+    teacherId?: string;
+  }) => (await api.get<ApiEnvelope<AssignmentsResponse>>('/staff/assignments', { params })).data.data,
+  createAssignment: async (payload: CreateAssignmentPayload) =>
+    (await api.post<ApiEnvelope<{ assignment: TeacherAssignment }>>('/staff/assignments', payload)).data.data
+      .assignment,
+  deleteAssignment: async (id: string) => void (await api.delete(`/staff/assignments/${id}`)),
+};
+
+// ---- Students & Parents (Sprint 3)
+
+export const studentsApi = {
+  listParents: async (search?: string) =>
+    (await api.get<ApiEnvelope<{ parents: ParentOption[] }>>('/students/parents', { params: search ? { search } : undefined }))
+      .data.data.parents,
+  list: async (params?: {
+    page?: number;
+    limit?: number;
+    gradeId?: string;
+    streamId?: string;
+    status?: StudentStatus;
+    gender?: Gender;
+    boardingStatus?: BoardingStatus;
+    search?: string;
+  }) => (await api.get<ApiEnvelope<PaginatedStudents>>('/students', { params })).data.data,
+  get: async (id: string) =>
+    (await api.get<ApiEnvelope<{ student: Student; siblings: StudentSibling[] }>>(`/students/${id}`)).data.data,
+  admit: async (payload: AdmitStudentPayload) =>
+    (await api.post<ApiEnvelope<AdmitStudentResponse> & { message: string }>('/students', payload)).data,
+  update: async (id: string, payload: UpdateStudentPayload) =>
+    (await api.patch<ApiEnvelope<{ student: Student }>>(`/students/${id}`, payload)).data.data.student,
+  promote: async (payload: PromoteStudentsPayload) =>
+    (await api.post<ApiEnvelope<PromoteStudentsResult> & { message: string }>('/students/promote', payload)).data,
 };

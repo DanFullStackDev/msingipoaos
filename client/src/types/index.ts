@@ -180,3 +180,239 @@ export interface YearPayload {
   name: string;
   terms: { name: TermName; startDate: string; endDate: string }[];
 }
+
+// ---------------------------------------------------------------- Sprint 3: Staff & Students
+
+export type CreatableStaffRole = 'DEPUTY_HEAD' | 'BURSAR' | 'CLASS_TEACHER' | 'SUBJECT_TEACHER';
+export const CREATABLE_STAFF_ROLES: CreatableStaffRole[] = [
+  'DEPUTY_HEAD',
+  'BURSAR',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+];
+export const STAFF_ROLES: Role[] = [
+  'SCHOOL_ADMIN',
+  'DEPUTY_HEAD',
+  'BURSAR',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+];
+
+export type Gender = 'MALE' | 'FEMALE';
+export const GENDERS: Gender[] = ['MALE', 'FEMALE'];
+export const GENDER_LABELS: Record<Gender, string> = {
+  MALE: 'Male',
+  FEMALE: 'Female',
+};
+
+export type BoardingStatus = 'DAY' | 'BOARDING';
+export const BOARDING_STATUSES: BoardingStatus[] = ['DAY', 'BOARDING'];
+export const BOARDING_LABELS: Record<BoardingStatus, string> = {
+  DAY: 'Day',
+  BOARDING: 'Boarding',
+};
+
+export type StudentStatus = 'ACTIVE' | 'TRANSFERRED' | 'GRADUATED' | 'SUSPENDED';
+export const STUDENT_STATUSES: StudentStatus[] = ['ACTIVE', 'TRANSFERRED', 'GRADUATED', 'SUSPENDED'];
+export const STUDENT_STATUS_LABELS: Record<StudentStatus, string> = {
+  ACTIVE: 'Active',
+  TRANSFERRED: 'Transferred',
+  GRADUATED: 'Graduated',
+  SUSPENDED: 'Suspended',
+};
+
+export type GuardianRelationship = 'FATHER' | 'MOTHER' | 'GUARDIAN';
+export const GUARDIAN_RELATIONSHIPS: GuardianRelationship[] = ['FATHER', 'MOTHER', 'GUARDIAN'];
+export const RELATIONSHIP_LABELS: Record<GuardianRelationship, string> = {
+  FATHER: 'Father',
+  MOTHER: 'Mother',
+  GUARDIAN: 'Guardian',
+};
+
+export interface StaffMember {
+  _id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone?: string;
+  role: Role;
+  isActive: boolean;
+  lastLogin?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateStaffPayload {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone?: string;
+  role: CreatableStaffRole;
+  password: string;
+}
+
+export interface UpdateStaffPayload {
+  firstName?: string;
+  lastName?: string;
+  phone?: string | null;
+  role?: CreatableStaffRole;
+  isActive?: boolean;
+  password?: string;
+}
+
+export interface TeacherAssignment {
+  _id: string;
+  academicYearId: string;
+  teacherId: { _id: string; firstName: string; lastName: string; email: string; role: Role };
+  gradeId: { _id: string; name: string; order: number; level: CurriculumLevel };
+  streamId: { _id: string; name: string };
+  learningAreaId: { _id: string; name: string; code: string; level: CurriculumLevel };
+  createdAt: string;
+}
+
+export interface AssignmentsResponse {
+  academicYear: { _id: string; name: string } | null;
+  assignments: TeacherAssignment[];
+}
+
+export interface CreateAssignmentPayload {
+  academicYearId?: string;
+  teacherId: string;
+  gradeId: string;
+  streamId: string;
+  learningAreaId: string;
+}
+
+export interface ParentOption {
+  _id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone?: string;
+  isActive: boolean;
+  children: { _id: string; fullName: string; admissionNumber: string }[];
+}
+
+export interface StudentGuardian {
+  parentUserId: {
+    _id: string;
+    firstName: string;
+    lastName: string;
+    email: string;
+    phone?: string;
+  } | null;
+  relationship: GuardianRelationship;
+  isPrimary: boolean;
+}
+
+export interface Student {
+  _id: string;
+  admissionNumber: string;
+  upi?: string;
+  birthCertificateNumber?: string;
+  firstName: string;
+  middleName?: string;
+  lastName: string;
+  gender: Gender;
+  dateOfBirth: string;
+  photoUrl?: string;
+  currentGradeId: { _id: string; name: string; order: number; level: CurriculumLevel } | null;
+  currentStreamId: { _id: string; name: string } | null;
+  admissionDate: string;
+  boardingStatus: BoardingStatus;
+  medicalNotes?: string;
+  status: StudentStatus;
+  guardians: StudentGuardian[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudentSibling {
+  _id: string;
+  admissionNumber: string;
+  firstName: string;
+  middleName?: string;
+  lastName: string;
+  status: StudentStatus;
+  currentGradeId: { _id: string; name: string } | null;
+  currentStreamId: { _id: string; name: string } | null;
+}
+
+export interface PaginatedStudents {
+  students: Student[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export type GuardianInput =
+  | {
+      mode: 'EXISTING';
+      parentUserId: string;
+      relationship: GuardianRelationship;
+    }
+  | {
+      mode: 'NEW';
+      firstName: string;
+      lastName: string;
+      email: string;
+      phone: string;
+      password?: string;
+      relationship: GuardianRelationship;
+    };
+
+export interface AdmitStudentPayload {
+  admissionNumber: string;
+  upi?: string;
+  birthCertificateNumber?: string;
+  firstName: string;
+  middleName?: string;
+  lastName: string;
+  gender: Gender;
+  dateOfBirth: string;
+  currentGradeId: string;
+  currentStreamId: string;
+  admissionDate?: string;
+  boardingStatus: BoardingStatus;
+  medicalNotes?: string;
+  guardian: GuardianInput;
+}
+
+export interface AdmitStudentResponse {
+  student: Student;
+  linkedExistingParent: boolean;
+  temporaryPassword?: string;
+}
+
+export interface UpdateStudentPayload {
+  admissionNumber?: string;
+  upi?: string | null;
+  birthCertificateNumber?: string | null;
+  firstName?: string;
+  middleName?: string | null;
+  lastName?: string;
+  gender?: Gender;
+  dateOfBirth?: string;
+  currentGradeId?: string;
+  currentStreamId?: string;
+  boardingStatus?: BoardingStatus;
+  medicalNotes?: string | null;
+  status?: StudentStatus;
+}
+
+export interface PromoteStudentsPayload {
+  action: 'PROMOTE' | 'GRADUATE';
+  studentIds?: string[];
+  sourceStreamId?: string;
+  targetGradeId?: string;
+  targetStreamId?: string;
+}
+
+export interface PromoteStudentsResult {
+  matchedCount: number;
+  modifiedCount: number;
+  action: 'PROMOTE' | 'GRADUATE';
+}

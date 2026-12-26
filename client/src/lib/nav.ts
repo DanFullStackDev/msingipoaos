@@ -1,4 +1,4 @@
-import { LayoutDashboard, Library, School, type LucideIcon } from 'lucide-react';
+import { LayoutDashboard, Library, School, UserCog, Users, type LucideIcon } from 'lucide-react';
 import type { Role } from '@/types';
 
 export interface NavItem {
@@ -17,6 +17,18 @@ export const NAV_ITEMS: NavItem[] = [
     href: '/dashboard/academics',
     icon: Library,
     roles: ['SCHOOL_ADMIN', 'DEPUTY_HEAD', 'CLASS_TEACHER', 'SUBJECT_TEACHER'],
+  },
+  {
+    label: 'Staff',
+    href: '/dashboard/staff',
+    icon: UserCog,
+    roles: ['SCHOOL_ADMIN', 'DEPUTY_HEAD'],
+  },
+  {
+    label: 'Students',
+    href: '/dashboard/students',
+    icon: Users,
+    roles: ['SCHOOL_ADMIN', 'DEPUTY_HEAD', 'BURSAR', 'CLASS_TEACHER', 'SUBJECT_TEACHER'],
   },
 ];
 

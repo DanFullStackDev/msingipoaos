@@ -7,7 +7,7 @@ import { getErrorMessage } from '@/lib/api';
  * Tiny data-loading hook. `fetcher` MUST be referentially stable (wrap in useCallback).
  * `reload()` re-runs it, keeping the previous data on screen while loading.
  */
-export function useAsync<T>(fetcher: () => Promise<T>) {
+export function useAsync<T>(fetcher: () => Promise<T>, enabled = true) {
   const [state, setState] = useState<{ data: T | null; error: string | null; loading: boolean }>({
     data: null,
     error: null,
@@ -16,6 +16,7 @@ export function useAsync<T>(fetcher: () => Promise<T>) {
   const [key, setKey] = useState(0);
 
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
     fetcher()
       .then((data) => {
@@ -27,7 +28,7 @@ export function useAsync<T>(fetcher: () => Promise<T>) {
     return () => {
       cancelled = true;
     };
-  }, [fetcher, key]);
+  }, [fetcher, key, enabled]);
 
   const reload = useCallback(() => {
     setState((s) => ({ ...s, loading: true }));

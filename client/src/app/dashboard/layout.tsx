@@ -7,10 +7,10 @@ import { Sidebar } from '@/components/layout/Sidebar';
 import { Topbar } from '@/components/layout/Topbar';
 import { academicsApi, authApi } from '@/lib/api';
 import { useAcademicStore } from '@/store/academicStore';
+import { useAuthStore } from '@/store/authStore';
 import type { Role } from '@/types';
 
 const ACADEMIC_ROLES: Role[] = ['SCHOOL_ADMIN', 'DEPUTY_HEAD', 'BURSAR', 'CLASS_TEACHER', 'SUBJECT_TEACHER'];
-import { useAuthStore } from '@/store/authStore';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -40,11 +40,19 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       .catch(() => undefined);
   }, [hasHydrated, token, role]);
 
-  if (!hasHydrated || !token || !user) {
+  const isReady = hasHydrated && Boolean(token) && Boolean(user);
+
+  if (!isReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
-        <Loader2 className="size-6 animate-spin text-primary" />
-      </div>
+      <>
+        <div className="flex min-h-screen items-center justify-center">
+          <Loader2 className="size-6 animate-spin text-primary" />
+        </div>
+        {/* Keep child route segments rendered so Next.js 16 instant-navigation validation does not drop them. */}
+        <div className="hidden" aria-hidden>
+          {children}
+        </div>
+      </>
     );
   }
 
