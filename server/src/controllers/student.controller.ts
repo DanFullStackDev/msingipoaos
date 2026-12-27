@@ -162,6 +162,7 @@ export const admitStudent = asyncHandler(async (req: Request, res: Response) => 
                 passwordHash,
                 role: 'PARENT',
                 isActive: true,
+                mustChangePassword: true,
               },
             ],
             { session },

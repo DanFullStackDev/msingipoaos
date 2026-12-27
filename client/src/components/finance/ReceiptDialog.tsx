@@ -1,6 +1,6 @@
 'use client';
 
-import { CheckCircle2, GraduationCap, Printer } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, GraduationCap, Printer } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -10,11 +10,12 @@ import {
 } from '@/components/ui/dialog';
 import { formatDateTime, formatKes } from '@/lib/format';
 import { useAuthStore } from '@/store/authStore';
-import { PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, type Payment } from '@/types';
+import { PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, type Payment, type PaymentStatus } from '@/types';
 
-const STATUS_BADGE = {
+const STATUS_BADGE: Record<PaymentStatus, string> = {
   SUCCESS: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200',
   PENDING: 'bg-amber-50 text-amber-700 ring-1 ring-amber-200',
+  NEEDS_REVIEW: 'bg-orange-50 text-orange-800 ring-1 ring-orange-300',
   FAILED: 'bg-red-50 text-red-700 ring-1 ring-red-200',
 };
 
@@ -59,18 +60,48 @@ export function ReceiptDialog({
           </div>
 
           {/* Status & Amount Banner */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-4">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border p-4 ${
+              payment.status === 'NEEDS_REVIEW'
+                ? 'border-orange-200 bg-orange-50/80'
+                : 'border-emerald-200 bg-emerald-50/70'
+            }`}
+          >
             <div>
-              <p className="text-xs font-medium text-emerald-800 uppercase">Amount Paid</p>
-              <p className="text-2xl font-bold tracking-tight text-emerald-900">
+              <p
+                className={`text-xs font-medium uppercase ${
+                  payment.status === 'NEEDS_REVIEW' ? 'text-orange-800' : 'text-emerald-800'
+                }`}
+              >
+                Amount Paid
+              </p>
+              <p
+                className={`text-2xl font-bold tracking-tight ${
+                  payment.status === 'NEEDS_REVIEW' ? 'text-orange-950' : 'text-emerald-900'
+                }`}
+              >
                 {formatKes(payment.amount)}
               </p>
             </div>
             <Badge className={STATUS_BADGE[payment.status]}>
               {payment.status === 'SUCCESS' && <CheckCircle2 className="size-3.5" />}
+              {payment.status === 'NEEDS_REVIEW' && <AlertTriangle className="size-3.5" />}
               {PAYMENT_STATUS_LABELS[payment.status]}
             </Badge>
           </div>
+
+          {payment.reviewReason && (
+            <div className="flex items-start gap-2 rounded-md border border-orange-200 bg-orange-50 p-3 text-xs text-orange-900">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-orange-600" />
+              <div className="space-y-0.5">
+                <p className="font-semibold">Flagged for Bursar Review</p>
+                <p>{payment.reviewReason}</p>
+                {typeof payment.excessAmount === 'number' && payment.excessAmount > 0 && (
+                  <p className="font-medium">Excess amount: {formatKes(payment.excessAmount)}</p>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Details */}
           <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">

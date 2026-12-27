@@ -34,6 +34,7 @@ export interface AuthUser {
   phone: string | null;
   role: Role;
   schoolId: string | null;
+  mustChangePassword?: boolean;
   lastLogin: string | null;
 }
 
@@ -450,11 +451,12 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   CASH: 'Cash',
 };
 
-export type PaymentStatus = 'PENDING' | 'SUCCESS' | 'FAILED';
-export const PAYMENT_STATUSES: PaymentStatus[] = ['PENDING', 'SUCCESS', 'FAILED'];
+export type PaymentStatus = 'PENDING' | 'SUCCESS' | 'NEEDS_REVIEW' | 'FAILED';
+export const PAYMENT_STATUSES: PaymentStatus[] = ['PENDING', 'SUCCESS', 'NEEDS_REVIEW', 'FAILED'];
 export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
   PENDING: 'Pending',
   SUCCESS: 'Success',
+  NEEDS_REVIEW: 'Needs Review',
   FAILED: 'Failed',
 };
 
@@ -551,6 +553,8 @@ export interface Payment {
   paidAt?: string;
   recordedBy?: { _id: string; firstName: string; lastName: string; role: Role } | null;
   notes?: string;
+  reviewReason?: string;
+  excessAmount?: number;
   paystackData?: Record<string, unknown>;
   createdAt: string;
 }
@@ -878,3 +882,272 @@ export interface CreatePortfolioPayload {
   evidenceUrl?: string;
   rubric?: CbeRubric;
 }
+
+// ---------------------------------------------------------------- Sprint 6: Attendance, Announcements & Overview
+
+export const ATTENDANCE_STAFF_ROLES: Role[] = [
+  'SCHOOL_ADMIN',
+  'DEPUTY_HEAD',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+];
+export const ATTENDANCE_ACCESS_ROLES: Role[] = [
+  'SCHOOL_ADMIN',
+  'DEPUTY_HEAD',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+  'PARENT',
+];
+export const SCHOOL_ALL_ROLES: Role[] = [
+  'SCHOOL_ADMIN',
+  'DEPUTY_HEAD',
+  'BURSAR',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+  'PARENT',
+];
+
+export type AttendanceSession = 'DAILY' | 'LESSON';
+export type AttendanceStatus = 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED';
+export const ATTENDANCE_STATUSES: AttendanceStatus[] = ['PRESENT', 'ABSENT', 'LATE', 'EXCUSED'];
+export const ATTENDANCE_STATUS_LABELS: Record<AttendanceStatus, string> = {
+  PRESENT: 'Present',
+  ABSENT: 'Absent',
+  LATE: 'Late',
+  EXCUSED: 'Excused',
+};
+
+export interface AttendanceRecord {
+  _id: string;
+  date: string;
+  session: AttendanceSession;
+  status: AttendanceStatus;
+  remark?: string;
+  learningAreaId?: string | { _id: string; name: string; code: string } | null;
+  studentId?: string | { _id: string; firstName: string; lastName: string; admissionNumber: string };
+}
+
+export interface AttendanceSheetResponse {
+  meta: {
+    academicYear: { _id: string; name: string };
+    termName: TermName;
+    grade: { _id: string; name: string; level: CurriculumLevel };
+    stream: { _id: string; name: string };
+    date: string;
+    session: AttendanceSession;
+    learningArea: { _id: string; name: string; code: string } | null;
+  };
+  rows: {
+    student: {
+      _id: string;
+      admissionNumber: string;
+      upi?: string;
+      firstName: string;
+      middleName?: string;
+      lastName: string;
+      gender: Gender;
+    };
+    attendance: AttendanceRecord | null;
+  }[];
+}
+
+export interface BulkUpsertAttendancePayload {
+  academicYearId?: string;
+  termName?: TermName;
+  streamId: string;
+  date: string;
+  session: AttendanceSession;
+  learningAreaId?: string | null;
+  records: {
+    studentId: string;
+    status: AttendanceStatus;
+    remark?: string | null;
+  }[];
+}
+
+export interface AttendanceCounts {
+  total: number;
+  present: number;
+  absent: number;
+  late: number;
+  excused: number;
+  rate: number;
+}
+
+export interface ParentAttendanceSummaryResponse {
+  children: {
+    _id: string;
+    firstName: string;
+    middleName?: string;
+    lastName: string;
+    admissionNumber: string;
+    currentGradeId: { _id: string; name: string } | null;
+    currentStreamId: { _id: string; name: string } | null;
+  }[];
+  from?: string;
+  to?: string;
+  summary: AttendanceCounts;
+  records: AttendanceRecord[];
+}
+
+export interface StaffAttendanceSummaryResponse {
+  from: string;
+  to: string;
+  session: AttendanceSession;
+  summary: AttendanceCounts;
+  breakdown: (AttendanceCounts & { date: string })[];
+}
+
+export type AnnouncementAudience = 'ALL' | 'STAFF' | 'PARENTS';
+export const ANNOUNCEMENT_AUDIENCES: AnnouncementAudience[] = ['ALL', 'STAFF', 'PARENTS'];
+export const ANNOUNCEMENT_AUDIENCE_LABELS: Record<AnnouncementAudience, string> = {
+  ALL: 'Everyone',
+  STAFF: 'Staff Only',
+  PARENTS: 'Parents Only',
+};
+
+export type AnnouncementTargetLevel = 'ALL' | CurriculumLevel;
+export const ANNOUNCEMENT_TARGET_LEVELS: AnnouncementTargetLevel[] = [
+  'ALL',
+  'PRE_PRIMARY',
+  'LOWER_PRIMARY',
+  'UPPER_PRIMARY',
+  'JUNIOR_SCHOOL',
+];
+export const ANNOUNCEMENT_LEVEL_LABELS: Record<AnnouncementTargetLevel, string> = {
+  ALL: 'All Levels',
+  PRE_PRIMARY: 'Pre-Primary',
+  LOWER_PRIMARY: 'Lower Primary',
+  UPPER_PRIMARY: 'Upper Primary',
+  JUNIOR_SCHOOL: 'Junior School',
+};
+
+export interface Announcement {
+  _id: string;
+  title: string;
+  body: string;
+  audience: AnnouncementAudience;
+  targetLevel: AnnouncementTargetLevel;
+  isPinned: boolean;
+  createdBy: { _id: string; firstName: string; lastName: string; role: Role } | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateAnnouncementPayload {
+  title: string;
+  body: string;
+  audience: AnnouncementAudience;
+  targetLevel: AnnouncementTargetLevel;
+  isPinned: boolean;
+}
+
+interface OverviewTermContext {
+  academicYearName: string;
+  termName: TermName | null;
+}
+
+interface OverviewFinance {
+  totalBilled: number;
+  totalCollected: number;
+  totalBalance: number;
+  collectionRate: number;
+  unpaidCount: number;
+  partialCount: number;
+  paidCount: number;
+}
+
+export type DashboardOverview =
+  | {
+      role: 'SUPER_ADMIN';
+      stats: {
+        totalSchools: number;
+        activeSchools: number;
+        trialSchools: number;
+        suspendedSchools: number;
+      };
+      recentSchools: Pick<
+        School,
+        '_id' | 'name' | 'code' | 'slug' | 'levelsOffered' | 'subscriptionStatus' | 'isActive' | 'createdAt'
+      >[];
+    }
+  | {
+      role: 'SCHOOL_ADMIN' | 'DEPUTY_HEAD';
+      termContext: OverviewTermContext | null;
+      today: string;
+      stats: {
+        activeStudents: number;
+        activeStaff: number;
+        todayAttendanceRate: number | null;
+        todayMarkedCount: number;
+        todayPresentCount: number;
+      };
+      studentsByLevel: { level: CurriculumLevel; count: number }[];
+      finance: OverviewFinance;
+      announcements: Announcement[];
+    }
+  | {
+      role: 'BURSAR';
+      termContext: OverviewTermContext | null;
+      finance: OverviewFinance;
+      recentPayments: {
+        _id: string;
+        receiptNumber: string;
+        amount: number;
+        method: PaymentMethod;
+        paidAt?: string;
+        createdAt: string;
+        studentId: { _id: string; firstName: string; lastName: string; admissionNumber: string } | null;
+        invoiceId: { _id: string; invoiceNumber: string; termName: TermName } | null;
+      }[];
+      announcements: Announcement[];
+    }
+  | {
+      role: 'CLASS_TEACHER' | 'SUBJECT_TEACHER';
+      termContext: OverviewTermContext | null;
+      today: string;
+      stats: {
+        classStreamCount: number;
+        assignedSubjectsCount: number;
+        assignedStreamCount: number;
+        rollCallsCompleted: number;
+      };
+      rollCallStreams: {
+        streamId: string;
+        label: string;
+        studentCount: number;
+        markedCount: number;
+        completed: boolean;
+      }[];
+      assignments: {
+        _id: string;
+        gradeId: { _id: string; name: string } | null;
+        streamId: { _id: string; name: string } | null;
+        learningAreaId: { _id: string; name: string; code: string } | null;
+      }[];
+      announcements: Announcement[];
+    }
+  | {
+      role: 'PARENT';
+      termContext: OverviewTermContext | null;
+      children: {
+        _id: string;
+        firstName: string;
+        middleName?: string;
+        lastName: string;
+        admissionNumber: string;
+        currentGradeId: { _id: string; name: string; level: CurriculumLevel } | null;
+        currentStreamId: { _id: string; name: string } | null;
+        feeBalance: number;
+        feeBilled: number;
+        attendance: {
+          present: number;
+          absent: number;
+          late: number;
+          excused: number;
+          total: number;
+          rate: number | null;
+        };
+      }[];
+      announcements: Announcement[];
+    };

@@ -3,7 +3,7 @@
 import { Suspense, useCallback, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { ArrowLeft, CheckCircle2, Clock, Loader2, Printer, XCircle } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, Clock, Loader2, Printer, XCircle } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -82,6 +82,7 @@ function VerifyPaymentContent() {
     : 'Learner';
 
   const isSuccess = payment.status === 'SUCCESS';
+  const isNeedsReview = payment.status === 'NEEDS_REVIEW';
   const isPending = payment.status === 'PENDING';
 
   return (
@@ -89,11 +90,19 @@ function VerifyPaymentContent() {
       <Card className="overflow-hidden bg-white p-0">
         <div
           className={`flex flex-col items-center gap-3 px-6 py-8 text-center ${
-            isSuccess ? 'bg-emerald-50' : isPending ? 'bg-amber-50' : 'bg-red-50'
+            isSuccess
+              ? 'bg-emerald-50'
+              : isNeedsReview
+                ? 'bg-orange-50'
+                : isPending
+                  ? 'bg-amber-50'
+                  : 'bg-red-50'
           }`}
         >
           {isSuccess ? (
             <CheckCircle2 className="size-12 text-emerald-600" />
+          ) : isNeedsReview ? (
+            <AlertTriangle className="size-12 text-orange-600" />
           ) : isPending ? (
             <Clock className="size-12 text-amber-600" />
           ) : (
@@ -103,9 +112,11 @@ function VerifyPaymentContent() {
             <h2 className="text-2xl font-bold text-slate-900">
               {isSuccess
                 ? 'Payment Successful'
-                : isPending
-                  ? 'Payment Pending'
-                  : 'Payment Failed'}
+                : isNeedsReview
+                  ? 'Payment Received — Pending Bursar Review'
+                  : isPending
+                    ? 'Payment Pending'
+                    : 'Payment Failed'}
             </h2>
             <p className="text-sm text-slate-600">{data.message}</p>
           </div>
@@ -113,9 +124,11 @@ function VerifyPaymentContent() {
             className={
               isSuccess
                 ? 'bg-emerald-600 text-white'
-                : isPending
-                  ? 'bg-amber-500 text-white'
-                  : 'bg-red-600 text-white'
+                : isNeedsReview
+                  ? 'bg-orange-600 text-white'
+                  : isPending
+                    ? 'bg-amber-500 text-white'
+                    : 'bg-red-600 text-white'
             }
           >
             {PAYMENT_STATUS_LABELS[payment.status]}
@@ -123,6 +136,15 @@ function VerifyPaymentContent() {
         </div>
 
         <CardContent className="space-y-5 p-6">
+          {payment.reviewReason && (
+            <div className="flex items-start gap-2 rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm text-orange-900">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-orange-600" />
+              <div className="space-y-0.5">
+                <p className="font-semibold">Reconciliation Note</p>
+                <p className="text-xs">{payment.reviewReason}</p>
+              </div>
+            </div>
+          )}
           <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
             <div>
               <dt className="text-xs text-slate-500">Receipt Number</dt>
@@ -170,7 +192,7 @@ function VerifyPaymentContent() {
             <Button variant="outline" render={<Link href="/dashboard/finance" />}>
               <ArrowLeft className="size-4" /> Back to Finance
             </Button>
-            {isSuccess && (
+            {(isSuccess || isNeedsReview) && (
               <Button onClick={() => setReceiptOpen(true)} className="font-semibold">
                 <Printer className="size-4" /> View / Print Receipt
               </Button>

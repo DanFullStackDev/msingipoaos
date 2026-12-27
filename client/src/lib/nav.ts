@@ -1,4 +1,15 @@
-import { ClipboardCheck, LayoutDashboard, Library, School, UserCog, Users, Wallet, type LucideIcon } from 'lucide-react';
+import {
+  CalendarCheck2,
+  ClipboardCheck,
+  LayoutDashboard,
+  Library,
+  Megaphone,
+  School,
+  UserCog,
+  Users,
+  Wallet,
+  type LucideIcon,
+} from 'lucide-react';
 import type { Role } from '@/types';
 
 export interface NavItem {
@@ -31,6 +42,12 @@ export const NAV_ITEMS: NavItem[] = [
     roles: ['SCHOOL_ADMIN', 'DEPUTY_HEAD', 'BURSAR', 'CLASS_TEACHER', 'SUBJECT_TEACHER'],
   },
   {
+    label: 'Attendance',
+    href: '/dashboard/attendance',
+    icon: CalendarCheck2,
+    roles: ['SCHOOL_ADMIN', 'DEPUTY_HEAD', 'CLASS_TEACHER', 'SUBJECT_TEACHER', 'PARENT'],
+  },
+  {
     label: 'Assessments',
     href: '/dashboard/assessments',
     icon: ClipboardCheck,
@@ -41,6 +58,12 @@ export const NAV_ITEMS: NavItem[] = [
     href: '/dashboard/finance',
     icon: Wallet,
     roles: ['SCHOOL_ADMIN', 'BURSAR', 'PARENT'],
+  },
+  {
+    label: 'Announcements',
+    href: '/dashboard/announcements',
+    icon: Megaphone,
+    roles: ['SCHOOL_ADMIN', 'DEPUTY_HEAD', 'BURSAR', 'CLASS_TEACHER', 'SUBJECT_TEACHER', 'PARENT'],
   },
 ];
 

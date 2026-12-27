@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useState } from 'react';
-import { ChevronLeft, ChevronRight, Loader2, Printer, ReceiptText, Search, X } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Printer, ReceiptText, Search, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -32,6 +32,7 @@ import { ReceiptDialog } from './ReceiptDialog';
 const STATUS_BADGE: Record<PaymentStatus, string> = {
   SUCCESS: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200',
   PENDING: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200',
+  NEEDS_REVIEW: 'bg-orange-50 text-orange-800 ring-1 ring-orange-300',
   FAILED: 'bg-red-50 text-red-700 ring-1 ring-red-200',
 };
 
@@ -98,7 +99,7 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
                 ]}
               />
             </div>
-            <div className="lg:w-36">
+            <div className="lg:w-40">
               <SimpleSelect
                 value={statusFilter}
                 onValueChange={(v) => {
@@ -111,6 +112,22 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
                 ]}
               />
             </div>
+            <Button
+              type="button"
+              variant={statusFilter === 'NEEDS_REVIEW' ? 'default' : 'outline'}
+              size="sm"
+              className={`h-10 gap-1.5 ${
+                statusFilter === 'NEEDS_REVIEW'
+                  ? 'bg-orange-600 text-white hover:bg-orange-700'
+                  : 'border-orange-200 text-orange-800 hover:bg-orange-50'
+              }`}
+              onClick={() => {
+                setStatusFilter((curr) => (curr === 'NEEDS_REVIEW' ? 'ALL' : 'NEEDS_REVIEW'));
+                setPage(1);
+              }}
+            >
+              <AlertTriangle className="size-3.5" /> Needs Review
+            </Button>
           </div>
 
           {hasFilters && (
@@ -170,7 +187,7 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
                       .join(' ')
                   : 'Learner';
                 return (
-                  <TableRow key={p._id}>
+                  <TableRow key={p._id} className={p.status === 'NEEDS_REVIEW' ? 'bg-orange-50/40' : undefined}>
                     <TableCell className="font-mono text-xs font-medium text-slate-800">
                       {p.receiptNumber}
                     </TableCell>
@@ -193,12 +210,23 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
                       {p.reference}
                     </TableCell>
                     <TableCell className="text-right font-semibold text-slate-900">
-                      {formatKes(p.amount)}
+                      <div>{formatKes(p.amount)}</div>
+                      {typeof p.excessAmount === 'number' && p.excessAmount > 0 && (
+                        <div className="text-[11px] font-medium text-orange-700">
+                          Excess: {formatKes(p.excessAmount)}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell>
                       <Badge className={STATUS_BADGE[p.status]}>
+                        {p.status === 'NEEDS_REVIEW' && <AlertTriangle className="size-3" />}
                         {PAYMENT_STATUS_LABELS[p.status]}
                       </Badge>
+                      {p.reviewReason && (
+                        <p className="mt-1 max-w-56 text-[11px] leading-snug text-orange-800">
+                          {p.reviewReason}
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell className="text-right">
                       <Button variant="outline" size="sm" className="h-8 gap-1" onClick={() => setReceipt(p)}>

@@ -53,7 +53,7 @@ export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 export const MANUAL_PAYMENT_METHODS = ['MPESA_MANUAL', 'BANK_TRANSFER', 'CASH'] as const;
 export type ManualPaymentMethod = (typeof MANUAL_PAYMENT_METHODS)[number];
 
-export const PAYMENT_STATUSES = ['PENDING', 'SUCCESS', 'FAILED'] as const;
+export const PAYMENT_STATUSES = ['PENDING', 'SUCCESS', 'FAILED', 'NEEDS_REVIEW'] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 export const ASSESSMENT_STAFF_ROLES: Role[] = [
@@ -70,5 +70,46 @@ export const ASSESSMENT_ACCESS_ROLES: Role[] = [
   'PARENT',
 ];
 export const REPORT_REMARK_ROLES: Role[] = ['SCHOOL_ADMIN', 'DEPUTY_HEAD', 'CLASS_TEACHER'];
+
+export const ATTENDANCE_SESSIONS = ['DAILY', 'LESSON'] as const;
+export type AttendanceSession = (typeof ATTENDANCE_SESSIONS)[number];
+
+export const ATTENDANCE_STATUSES = ['PRESENT', 'ABSENT', 'LATE', 'EXCUSED'] as const;
+export type AttendanceStatus = (typeof ATTENDANCE_STATUSES)[number];
+
+export const ATTENDANCE_STAFF_ROLES: Role[] = [
+  'SCHOOL_ADMIN',
+  'DEPUTY_HEAD',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+];
+export const ATTENDANCE_ACCESS_ROLES: Role[] = [
+  'SCHOOL_ADMIN',
+  'DEPUTY_HEAD',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+  'PARENT',
+];
+
+export const ANNOUNCEMENT_AUDIENCES = ['ALL', 'STAFF', 'PARENTS'] as const;
+export type AnnouncementAudience = (typeof ANNOUNCEMENT_AUDIENCES)[number];
+
+export const ANNOUNCEMENT_LEVELS = [
+  'ALL',
+  'PRE_PRIMARY',
+  'LOWER_PRIMARY',
+  'UPPER_PRIMARY',
+  'JUNIOR_SCHOOL',
+] as const;
+export type AnnouncementTargetLevel = (typeof ANNOUNCEMENT_LEVELS)[number];
+
+export const SCHOOL_ALL_ROLES: Role[] = [
+  'SCHOOL_ADMIN',
+  'DEPUTY_HEAD',
+  'BURSAR',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+  'PARENT',
+];
 
 export * from './cbe';

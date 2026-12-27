@@ -2,9 +2,10 @@
 
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { CalendarDays, LogOut, Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { CalendarDays, KeyRound, LogOut, Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { authApi } from '@/lib/api';
 import { ROLE_LABELS } from '@/types';
 import { useAcademicStore } from '@/store/academicStore';
 import { useAuthStore } from '@/store/authStore';
@@ -19,6 +20,7 @@ export function Topbar() {
   const title = school?.name ?? 'MsingiPoaOS Platform';
 
   function handleLogout() {
+    void authApi.logout().catch(() => undefined);
     useAcademicStore.getState().reset();
     logout();
     router.replace('/login');
@@ -75,6 +77,17 @@ export function Topbar() {
         {user && (
           <Badge className="bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200">{ROLE_LABELS[user.role]}</Badge>
         )}
+        <Button
+          variant="ghost"
+          size="sm"
+          nativeButton={false}
+          render={<Link href="/dashboard/change-password" />}
+          className="h-9 gap-1.5"
+          title="Change password"
+        >
+          <KeyRound className="size-4" />
+          <span className="hidden md:inline">Password</span>
+        </Button>
         <Button variant="outline" size="sm" onClick={handleLogout} className="h-9 gap-1.5">
           <LogOut className="size-4" />
           <span className="hidden sm:inline">Logout</span>

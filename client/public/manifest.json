@@ -1,0 +1,19 @@
+{
+  "name": "MsingiPoaOS — Kenya CBE School Management",
+  "short_name": "MsingiPoaOS",
+  "description": "Multi-tenant School Management System tailored for Kenya's Competency-Based Education (CBE) curriculum.",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#0F172A",
+  "background_color": "#ffffff",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

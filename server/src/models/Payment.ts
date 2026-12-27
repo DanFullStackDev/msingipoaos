@@ -18,6 +18,8 @@ export interface IPayment {
   paidAt?: Date;
   recordedBy?: Types.ObjectId | null;
   notes?: string;
+  reviewReason?: string;
+  excessAmount?: number;
   paystackData?: Record<string, unknown>;
   createdAt: Date;
   updatedAt: Date;
@@ -36,6 +38,8 @@ const paymentSchema = new Schema<IPayment>(
     paidAt: { type: Date },
     recordedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     notes: { type: String, trim: true },
+    reviewReason: { type: String, trim: true },
+    excessAmount: { type: Number, min: 0 },
     paystackData: { type: Schema.Types.Mixed },
   },
   { timestamps: true },
@@ -43,7 +47,14 @@ const paymentSchema = new Schema<IPayment>(
 
 paymentSchema.index({ schoolId: 1, receiptNumber: 1 }, { unique: true });
 paymentSchema.index({ schoolId: 1, reference: 1 }, { unique: true });
-paymentSchema.index({ reference: 1 });
+paymentSchema.index(
+  { reference: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { method: 'PAYSTACK' },
+    name: 'unique_paystack_reference_global',
+  },
+);
 paymentSchema.index({ schoolId: 1, status: 1, createdAt: -1 });
 
 export const Payment = model<IPayment>('Payment', paymentSchema);

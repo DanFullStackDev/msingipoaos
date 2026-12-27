@@ -31,7 +31,7 @@ function Brand({ light = false }: { light?: boolean }) {
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
-  const { token, hasHydrated, setAuth } = useAuthStore();
+  const { token, user, hasHydrated, setAuth } = useAuthStore();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -42,8 +42,10 @@ function LoginForm() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (hasHydrated && token) router.replace('/dashboard');
-  }, [hasHydrated, token, router]);
+    if (hasHydrated && token) {
+      router.replace(user?.mustChangePassword ? '/dashboard/change-password' : '/dashboard');
+    }
+  }, [hasHydrated, token, user?.mustChangePassword, router]);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -61,7 +63,7 @@ function LoginForm() {
     try {
       const data = await authApi.login(parsed.data.email, parsed.data.password);
       setAuth(data);
-      router.replace('/dashboard');
+      router.replace(data.user.mustChangePassword ? '/dashboard/change-password' : '/dashboard');
     } catch (err) {
       setError(getErrorMessage(err, 'Unable to sign in. Please try again.'));
       setLoading(false);

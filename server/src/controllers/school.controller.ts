@@ -90,6 +90,7 @@ export const createSchool = asyncHandler(async (req: Request, res: Response) => 
             phone: input.admin.phone,
             passwordHash,
             role: 'SCHOOL_ADMIN',
+            mustChangePassword: true,
           },
         ],
         { session },

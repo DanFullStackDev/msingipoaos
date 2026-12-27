@@ -62,6 +62,7 @@ export const createStaff = asyncHandler(async (req: Request, res: Response) => {
     passwordHash,
     role: input.role,
     isActive: true,
+    mustChangePassword: true,
   }).catch((err) => {
     if (err?.code === 11000) throw new AppError(409, 'A user with this email already exists');
     throw err;
@@ -88,12 +89,26 @@ export const updateStaff = asyncHandler(async (req: Request, res: Response) => {
     throw new AppError(403, 'School Admin accounts cannot be modified or deactivated here');
   }
 
+  let shouldRevokeSessions = false;
   if (input.firstName !== undefined) doc.firstName = input.firstName;
   if (input.lastName !== undefined) doc.lastName = input.lastName;
   if (input.phone !== undefined) doc.phone = input.phone ?? undefined;
-  if (input.role !== undefined) doc.role = input.role;
-  if (input.isActive !== undefined) doc.isActive = input.isActive;
-  if (input.password !== undefined) doc.passwordHash = await bcrypt.hash(input.password, 12);
+  if (input.role !== undefined) {
+    if (input.role !== doc.role) shouldRevokeSessions = true;
+    doc.role = input.role;
+  }
+  if (input.isActive !== undefined) {
+    if (input.isActive === false && doc.isActive !== false) shouldRevokeSessions = true;
+    doc.isActive = input.isActive;
+  }
+  if (input.password !== undefined) {
+    doc.passwordHash = await bcrypt.hash(input.password, 12);
+    doc.mustChangePassword = true;
+    shouldRevokeSessions = true;
+  }
+  if (shouldRevokeSessions) {
+    doc.tokenVersion = (doc.tokenVersion ?? 0) + 1;
+  }
 
   await doc.save();
 

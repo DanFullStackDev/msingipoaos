@@ -1,22 +1,28 @@
-import axios, { AxiosError } from 'axios';
+import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { useAuthStore } from '@/store/authStore';
 import type {
   AcademicYear,
   AdmitStudentPayload,
   AdmitStudentResponse,
+  Announcement,
   ApiEnvelope,
   AssessmentGridResponse,
   AssessmentType,
   AssignmentsResponse,
+  AttendanceSession,
+  AttendanceSheetResponse,
   AuthUser,
   BoardingStatus,
   BulkUpsertAssessmentsPayload,
+  BulkUpsertAttendancePayload,
+  CreateAnnouncementPayload,
   CreateAssignmentPayload,
   CreateFeeStructurePayload,
   CreatePortfolioPayload,
   CreateStaffPayload,
   CurrentAcademicContext,
   CurriculumLevel,
+  DashboardOverview,
   FeeStructure,
   Gender,
   GenerateInvoicesPayload,
@@ -31,6 +37,7 @@ import type {
   PaginatedInvoices,
   PaginatedPayments,
   PaginatedStudents,
+  ParentAttendanceSummaryResponse,
   ParentOption,
   ParentReportCardsResponse,
   Payment,
@@ -46,6 +53,7 @@ import type {
   School,
   SchoolSummary,
   SeedCbeResult,
+  StaffAttendanceSummaryResponse,
   StaffMember,
   StaffReportCardsResponse,
   Stream,
@@ -66,6 +74,7 @@ const baseURL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:5000/api/v1
 
 export const api = axios.create({
   baseURL,
+  withCredentials: true,
   headers: { 'Content-Type': 'application/json' },
   timeout: 20_000,
 });
@@ -77,19 +86,56 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// On 401 (expired/invalid session) clear auth and redirect to /login.
-// The login call itself legitimately returns 401 for bad credentials, so skip it.
+type RetryableRequestConfig = InternalAxiosRequestConfig & { _retry?: boolean };
+
+let refreshPromise: Promise<LoginResponse> | null = null;
+
+function redirectToExpiredLogin() {
+  useAuthStore.getState().logout();
+  if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+    window.location.assign('/login?expired=1');
+  }
+}
+
+// Single-flight refresh interceptor: on 401, attempt one /auth/refresh using the HTTP-only cookie.
 api.interceptors.response.use(
   (res) => res,
-  (error: AxiosError) => {
-    const isLoginCall = error.config?.url?.includes('/auth/login');
-    if (error.response?.status === 401 && !isLoginCall && typeof window !== 'undefined') {
-      useAuthStore.getState().logout();
-      if (window.location.pathname !== '/login') {
-        window.location.assign('/login?expired=1');
-      }
+  async (error: AxiosError) => {
+    const originalConfig = error.config as RetryableRequestConfig | undefined;
+    const url = originalConfig?.url ?? '';
+    const isSkipRefreshCall =
+      url.includes('/auth/login') ||
+      url.includes('/auth/refresh') ||
+      url.includes('/auth/logout') ||
+      url.includes('/auth/change-password');
+
+    if (error.response?.status !== 401 || !originalConfig || isSkipRefreshCall) {
+      return Promise.reject(error);
     }
-    return Promise.reject(error);
+
+    if (originalConfig._retry) {
+      redirectToExpiredLogin();
+      return Promise.reject(error);
+    }
+
+    originalConfig._retry = true;
+    try {
+      if (!refreshPromise) {
+        refreshPromise = axios
+          .post<ApiEnvelope<LoginResponse>>(`${baseURL}/auth/refresh`, {}, { withCredentials: true, timeout: 20_000 })
+          .then((res) => res.data.data)
+          .finally(() => {
+            refreshPromise = null;
+          });
+      }
+      const refreshed = await refreshPromise;
+      useAuthStore.getState().setAuth(refreshed);
+      originalConfig.headers.set('Authorization', `Bearer ${refreshed.token}`);
+      return api(originalConfig);
+    } catch {
+      redirectToExpiredLogin();
+      return Promise.reject(error);
+    }
   },
 );
 
@@ -114,6 +160,20 @@ export const authApi = {
   login: async (email: string, password: string) => {
     const { data } = await api.post<ApiEnvelope<LoginResponse>>('/auth/login', { email, password });
     return data.data;
+  },
+  refresh: async () => {
+    const { data } = await api.post<ApiEnvelope<LoginResponse>>('/auth/refresh');
+    return data.data;
+  },
+  logout: async () => {
+    await api.post('/auth/logout');
+  },
+  changePassword: async (payload: { currentPassword: string; newPassword: string }) => {
+    const { data } = await api.post<ApiEnvelope<LoginResponse> & { message: string }>(
+      '/auth/change-password',
+      payload,
+    );
+    return data;
   },
   me: async () => {
     const { data } = await api.get<ApiEnvelope<{ user: AuthUser; school: SchoolSummary | null }>>('/auth/me');
@@ -378,4 +438,46 @@ export const assessmentsApi = {
     (await api.post<ApiEnvelope<{ item: PortfolioItem }>>('/assessments/portfolios', payload)).data.data.item,
 
   deletePortfolio: async (id: string) => void (await api.delete(`/assessments/portfolios/${id}`)),
+};
+
+// ---- Attendance, Announcements & Dashboard Overview (Sprint 6)
+
+export const attendanceApi = {
+  getSheet: async (params: {
+    streamId: string;
+    date: string;
+    session: AttendanceSession;
+    learningAreaId?: string;
+  }) => (await api.get<ApiEnvelope<AttendanceSheetResponse>>('/attendance/sheet', { params })).data.data,
+
+  bulkUpsert: async (payload: BulkUpsertAttendancePayload) =>
+    (
+      await api.post<
+        ApiEnvelope<{ upsertedCount: number; modifiedCount: number; totalSaved: number }> & {
+          message: string;
+        }
+      >('/attendance/bulk-upsert', payload)
+    ).data,
+
+  getParentSummary: async (params?: { studentId?: string; from?: string; to?: string; termName?: TermName }) =>
+    (await api.get<ApiEnvelope<ParentAttendanceSummaryResponse>>('/attendance/summary', { params })).data.data,
+
+  getStaffSummary: async (params?: {
+    from?: string;
+    to?: string;
+    gradeId?: string;
+    streamId?: string;
+    session?: AttendanceSession;
+  }) => (await api.get<ApiEnvelope<StaffAttendanceSummaryResponse>>('/attendance/summary', { params })).data.data,
+};
+
+export const announcementsApi = {
+  list: async () => (await api.get<ApiEnvelope<{ announcements: Announcement[] }>>('/announcements')).data.data.announcements,
+  create: async (payload: CreateAnnouncementPayload) =>
+    (await api.post<ApiEnvelope<{ announcement: Announcement }>>('/announcements', payload)).data.data.announcement,
+  delete: async (id: string) => void (await api.delete(`/announcements/${id}`)),
+};
+
+export const dashboardApi = {
+  overview: async () => (await api.get<ApiEnvelope<DashboardOverview>>('/dashboard/overview')).data.data,
 };

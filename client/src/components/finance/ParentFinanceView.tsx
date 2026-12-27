@@ -24,6 +24,7 @@ import {
   type Invoice,
   type InvoiceStatus,
   type Payment,
+  type PaymentStatus,
 } from '@/types';
 import { PaystackPayDialog } from './PaystackPayDialog';
 import { ReceiptDialog } from './ReceiptDialog';
@@ -35,9 +36,10 @@ const INVOICE_BADGE: Record<InvoiceStatus, string> = {
   VOID: 'bg-slate-100 text-slate-600 ring-1 ring-slate-200',
 };
 
-const PAYMENT_BADGE = {
+const PAYMENT_BADGE: Record<PaymentStatus, string> = {
   SUCCESS: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200',
   PENDING: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200',
+  NEEDS_REVIEW: 'bg-orange-50 text-orange-800 ring-1 ring-orange-300',
   FAILED: 'bg-red-50 text-red-700 ring-1 ring-red-200',
 };
 
@@ -229,6 +231,11 @@ export function ParentFinanceView() {
                     </TableCell>
                     <TableCell>
                       <Badge className={PAYMENT_BADGE[p.status]}>{PAYMENT_STATUS_LABELS[p.status]}</Badge>
+                      {p.reviewReason && (
+                        <p className="mt-1 max-w-48 text-[11px] leading-snug text-orange-700">
+                          {p.reviewReason}
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell className="text-right">
                       <Button variant="outline" size="sm" className="h-8 gap-1" onClick={() => setReceipt(p)}>

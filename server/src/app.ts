@@ -1,4 +1,5 @@
 import express from 'express';
+import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
@@ -10,6 +11,9 @@ import staffRoutes from './routes/staff.routes';
 import studentRoutes from './routes/student.routes';
 import financeRoutes from './routes/finance.routes';
 import assessmentRoutes from './routes/assessment.routes';
+import attendanceRoutes from './routes/attendance.routes';
+import announcementRoutes from './routes/announcement.routes';
+import dashboardRoutes from './routes/dashboard.routes';
 import { handlePaystackWebhook } from './controllers/finance.controller';
 import { errorHandler, notFound } from './middleware/error.middleware';
 
@@ -30,6 +34,7 @@ export function createApp() {
     handlePaystackWebhook,
   );
   app.use(express.json({ limit: '1mb' }));
+  app.use(cookieParser());
   if (env.NODE_ENV !== 'test') app.use(morgan(env.NODE_ENV === 'production' ? 'combined' : 'dev'));
 
   app.get('/api/v1/health', (_req, res) => {
@@ -43,6 +48,9 @@ export function createApp() {
   app.use('/api/v1/students', studentRoutes);
   app.use('/api/v1/finance', financeRoutes);
   app.use('/api/v1/assessments', assessmentRoutes);
+  app.use('/api/v1/attendance', attendanceRoutes);
+  app.use('/api/v1/announcements', announcementRoutes);
+  app.use('/api/v1/dashboard', dashboardRoutes);
 
   app.use(notFound);
   app.use(errorHandler);

@@ -3,7 +3,7 @@ import { Role } from '../constants';
 import { School } from '../models/School';
 import { User } from '../models/User';
 import { AppError, asyncHandler } from '../utils/http';
-import { verifyToken } from '../utils/jwt';
+import { verifyAccessToken } from '../utils/jwt';
 
 /** Verifies the Bearer JWT and attaches req.user. Tenant identity comes ONLY from the token. */
 export const protect = asyncHandler(async (req: Request, _res: Response, next: NextFunction) => {
@@ -11,15 +11,21 @@ export const protect = asyncHandler(async (req: Request, _res: Response, next: N
   if (!header || !header.startsWith('Bearer ')) {
     throw new AppError(401, 'Authentication required');
   }
-  const payload = verifyToken(header.slice(7).trim());
+  const payload = verifyAccessToken(header.slice(7).trim());
 
   // Make sure the account still exists, is active, and the token claims still match.
-  const user = await User.findById(payload.userId).select('role schoolId isActive').lean();
+  const user = await User.findById(payload.userId)
+    .select('role schoolId isActive tokenVersion')
+    .lean();
   if (!user || !user.isActive) {
     throw new AppError(401, 'Account not found or deactivated');
   }
   const dbSchoolId = user.schoolId ? String(user.schoolId) : null;
-  if (user.role !== payload.role || dbSchoolId !== payload.schoolId) {
+  if (
+    user.role !== payload.role ||
+    dbSchoolId !== payload.schoolId ||
+    (user.tokenVersion ?? 0) !== payload.tokenVersion
+  ) {
     throw new AppError(401, 'Session is out of date. Please log in again.');
   }
 

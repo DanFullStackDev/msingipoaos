@@ -38,10 +38,24 @@ import {
 const roundKes = (n: number) => Math.round(n * 100) / 100;
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const termShort = (t: TermName) => (t === 'Term 1' ? 'T1' : t === 'Term 2' ? 'T2' : 'T3');
+const eatYearTag = () => new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 4);
 const yearTagFromName = (name: string) => {
   const match = name.match(/\d{4}/);
-  return match ? match[0] : name.replace(/[^A-Za-z0-9]/g, '').slice(0, 6) || String(new Date().getFullYear());
+  return match ? match[0] : name.replace(/[^A-Za-z0-9]/g, '').slice(0, 6) || eatYearTag();
 };
+
+async function resolveReceiptYearTag(
+  schoolId: Types.ObjectId,
+  academicYearId?: Types.ObjectId,
+  session?: mongoose.ClientSession,
+): Promise<string> {
+  const query = academicYearId ? { _id: academicYearId, schoolId } : { schoolId, isCurrent: true };
+  const year = await AcademicYear.findOne(query)
+    .select('name')
+    .session(session ?? null)
+    .lean();
+  return year ? yearTagFromName(year.name) : eatYearTag();
+}
 
 async function resolveAcademicYear(schoolId: Types.ObjectId, academicYearId?: string) {
   const query = academicYearId
@@ -127,8 +141,8 @@ async function settlePaystackPayment({
         throw new AppError(403, 'You do not have permission to access this payment');
       }
 
-      // Idempotent guard: never double-credit an already settled payment.
-      if (payment.status === 'SUCCESS') {
+      // Idempotent guard: never double-credit an already settled or flagged payment.
+      if (payment.status === 'SUCCESS' || payment.status === 'NEEDS_REVIEW') {
         outcome = {
           paymentId: payment._id,
           invoiceId: payment.invoiceId,
@@ -160,30 +174,91 @@ async function settlePaystackPayment({
         return;
       }
 
-      const expectedSubunits = Math.round(payment.amount * 100);
-      if (String(verifiedData.currency ?? '').toUpperCase() !== 'KES' || Number(verifiedData.amount) < expectedSubunits) {
-        throw new AppError(400, 'Verified payment amount or currency does not match the expected KES payment');
-      }
-
-      const invoice = await Invoice.findOne({ _id: payment.invoiceId, schoolId: payment.schoolId }).session(session);
-
-      payment.status = 'SUCCESS';
-      payment.paidAt = verifiedData.paid_at ? new Date(verifiedData.paid_at) : new Date();
-      payment.paystackData = {
+      const paidAt = verifiedData.paid_at ? new Date(verifiedData.paid_at) : new Date();
+      const basePaystackData = {
         channel: verifiedData.channel,
         gatewayResponse: verifiedData.gateway_response,
         currency: verifiedData.currency,
         amountSubunits: verifiedData.amount,
         paidAt: verifiedData.paid_at,
       };
-      await payment.save({ session });
 
-      if (invoice && invoice.status !== 'VOID') {
-        invoice.amountPaid = roundKes(invoice.amountPaid + payment.amount);
+      const expectedSubunits = Math.round(payment.amount * 100);
+      const receivedCurrency = String(verifiedData.currency ?? '').toUpperCase();
+      const receivedSubunits = Number(verifiedData.amount);
+      if (
+        receivedCurrency !== 'KES' ||
+        !Number.isFinite(receivedSubunits) ||
+        receivedSubunits !== expectedSubunits
+      ) {
+        const receivedDisplay = Number.isFinite(receivedSubunits)
+          ? roundKes(receivedSubunits / 100).toLocaleString()
+          : String(verifiedData.amount ?? 'unknown');
+        payment.status = 'NEEDS_REVIEW';
+        payment.reviewReason =
+          receivedCurrency !== 'KES'
+            ? `Currency mismatch: gateway settled ${receivedCurrency || 'UNKNOWN'} ${receivedDisplay}, expected KES ${payment.amount.toLocaleString()}`
+            : `Amount mismatch: gateway settled KES ${receivedDisplay}, expected KES ${payment.amount.toLocaleString()}`;
+        payment.paidAt = paidAt;
+        payment.paystackData = basePaystackData;
+        await payment.save({ session });
+        outcome = {
+          paymentId: payment._id,
+          invoiceId: payment.invoiceId,
+          schoolId: payment.schoolId,
+          alreadySettled: false,
+        };
+        return;
+      }
+
+      const invoice = await Invoice.findOne({ _id: payment.invoiceId, schoolId: payment.schoolId }).session(session);
+
+      if (!invoice || invoice.status === 'VOID') {
+        payment.status = 'NEEDS_REVIEW';
+        payment.reviewReason = !invoice
+          ? 'Target invoice missing before settlement'
+          : 'Invoice voided before settlement';
+        payment.excessAmount = payment.amount;
+        payment.paidAt = paidAt;
+        payment.paystackData = basePaystackData;
+        await payment.save({ session });
+        outcome = {
+          paymentId: payment._id,
+          invoiceId: payment.invoiceId,
+          schoolId: payment.schoolId,
+          alreadySettled: false,
+        };
+        return;
+      }
+
+      const creditable = roundKes(Math.min(payment.amount, Math.max(0, invoice.balance)));
+      const excess = roundKes(Math.max(0, payment.amount - creditable));
+
+      if (creditable > 0) {
+        invoice.amountPaid = roundKes(invoice.amountPaid + creditable);
         invoice.balance = Math.max(0, roundKes(invoice.totalAmount - invoice.amountPaid));
         invoice.status = invoice.balance <= 0 ? 'PAID' : 'PARTIAL';
         await invoice.save({ session });
       }
+
+      if (excess > 0) {
+        payment.status = 'NEEDS_REVIEW';
+        payment.excessAmount = excess;
+        payment.reviewReason =
+          creditable > 0
+            ? `Overpayment of KES ${excess.toLocaleString()} (credited KES ${creditable.toLocaleString()} to clear invoice)`
+            : `Overpayment of KES ${excess.toLocaleString()} on an already paid invoice`;
+      } else {
+        payment.status = 'SUCCESS';
+      }
+
+      payment.paidAt = paidAt;
+      payment.paystackData = {
+        ...basePaystackData,
+        creditedAmount: creditable,
+        ...(excess > 0 ? { excessAmount: excess } : {}),
+      };
+      await payment.save({ session });
 
       outcome = {
         paymentId: payment._id,
@@ -364,101 +439,123 @@ export const generateInvoices = asyncHandler(async (req: Request, res: Response)
     return;
   }
 
-  const [structures, existingInvoices] = await Promise.all([
-    FeeStructure.find({
-      schoolId,
-      academicYearId: year._id,
-      termName: input.termName,
-      level: { $in: levels },
-    }).lean(),
-    Invoice.find({
-      schoolId,
-      academicYearId: year._id,
-      termName: input.termName,
-      status: { $in: ['UNPAID', 'PARTIAL', 'PAID'] },
-      studentId: { $in: students.map((s) => s._id) },
-    })
-      .select('studentId')
-      .lean(),
-  ]);
-
-  const invoicedSet = new Set(existingInvoices.map((i) => String(i.studentId)));
-
-  let skipped = 0;
-  let missingFeeStructure = 0;
-  const toCreate: Array<{
-    studentId: Types.ObjectId;
-    items: { name: string; amount: number }[];
-    totalAmount: number;
-  }> = [];
-
-  for (const s of students) {
-    if (invoicedSet.has(String(s._id))) {
-      skipped++;
-      continue;
-    }
-    const grade = gradeMap.get(String(s.currentGradeId));
-    if (!grade) continue;
-
-    const fs = matchFeeStructure(
-      structures as Array<IFeeStructure & { _id: Types.ObjectId }>,
-      grade.level,
-      grade._id,
-      s.boardingStatus,
-    );
-    if (!fs) {
-      missingFeeStructure++;
-      continue;
-    }
-
-    const items = fs.items
-      .filter((it) => input.includeOptionalItems || !it.isOptional)
-      .map((it) => ({ name: it.name, amount: it.amount }));
-    const totalAmount = roundKes(items.reduce((acc, it) => acc + it.amount, 0));
-
-    toCreate.push({ studentId: s._id, items, totalAmount });
-  }
-
-  if (toCreate.length === 0) {
-    if (missingFeeStructure > 0 && skipped === 0) {
-      throw new AppError(
-        400,
-        `No matching fee structure found for ${input.termName} (${year.name}). Create one in the Fee Structures tab first.`,
-      );
-    }
-    res.json({
-      success: true,
-      message: `No new invoices created (${skipped} already invoiced, ${missingFeeStructure} missing fee structure)`,
-      data: { created: 0, skipped, missingFeeStructure },
-    });
-    return;
-  }
+  const structures = await FeeStructure.find({
+    schoolId,
+    academicYearId: year._id,
+    termName: input.termName,
+    level: { $in: levels },
+  }).lean();
 
   const yearTag = yearTagFromName(year.name);
   const tCode = termShort(input.termName);
-  const startSeq = await nextSequence(schoolId, `INV-${yearTag}-${tCode}`, toCreate.length);
 
-  const docs = toCreate.map((row, idx) => ({
-    schoolId,
-    invoiceNumber: `INV-${yearTag}-${tCode}-${String(startSeq + idx).padStart(4, '0')}`,
-    studentId: row.studentId,
-    academicYearId: year._id,
-    termName: input.termName,
-    items: row.items,
-    totalAmount: row.totalAmount,
-    amountPaid: 0,
-    balance: row.totalAmount,
-    status: row.totalAmount === 0 ? ('PAID' as const) : ('UNPAID' as const),
-    ...(input.dueDate ? { dueDate: input.dueDate } : {}),
-  }));
+  const session = await mongoose.startSession();
+  try {
+    let createdCount = 0;
+    let skipped = 0;
+    let missingFeeStructure = 0;
 
-  await Invoice.insertMany(docs, { ordered: true });
+    await session.withTransaction(async () => {
+      createdCount = 0;
+      skipped = 0;
+      missingFeeStructure = 0;
 
-  res.status(201).json({
-    success: true,
-    message: `Generated ${docs.length} invoice${docs.length === 1 ? '' : 's'}${skipped ? ` (${skipped} skipped — already invoiced)` : ''}`,
-    data: { created: docs.length, skipped, missingFeeStructure },
-  });
+      const existingInvoices = await Invoice.find({
+        schoolId,
+        academicYearId: year._id,
+        termName: input.termName,
+        status: { $in: ['UNPAID', 'PARTIAL', 'PAID'] },
+        studentId: { $in: students.map((s) => s._id) },
+      })
+        .select('studentId')
+        .session(session)
+        .lean();
+
+      const invoicedSet = new Set(existingInvoices.map((i) => String(i.studentId)));
+      const toCreate: Array<{
+        studentId: Types.ObjectId;
+        items: { name: string; amount: number }[];
+        totalAmount: number;
+      }> = [];
+
+      for (const s of students) {
+        if (invoicedSet.has(String(s._id))) {
+          skipped++;
+          continue;
+        }
+        const grade = gradeMap.get(String(s.currentGradeId));
+        if (!grade) continue;
+
+        const fs = matchFeeStructure(
+          structures as Array<IFeeStructure & { _id: Types.ObjectId }>,
+          grade.level,
+          grade._id,
+          s.boardingStatus,
+        );
+        if (!fs) {
+          missingFeeStructure++;
+          continue;
+        }
+
+        const items = fs.items
+          .filter((it) => input.includeOptionalItems || !it.isOptional)
+          .map((it) => ({ name: it.name, amount: it.amount }));
+        const totalAmount = roundKes(items.reduce((acc, it) => acc + it.amount, 0));
+
+        toCreate.push({ studentId: s._id, items, totalAmount });
+      }
+
+      if (toCreate.length === 0) {
+        return;
+      }
+
+      const startSeq = await nextSequence(schoolId, `INV-${yearTag}-${tCode}`, toCreate.length, session);
+      const docs = toCreate.map((row, idx) => ({
+        schoolId,
+        invoiceNumber: `INV-${yearTag}-${tCode}-${String(startSeq + idx).padStart(4, '0')}`,
+        studentId: row.studentId,
+        academicYearId: year._id,
+        termName: input.termName,
+        items: row.items,
+        totalAmount: row.totalAmount,
+        amountPaid: 0,
+        balance: row.totalAmount,
+        status: row.totalAmount === 0 ? ('PAID' as const) : ('UNPAID' as const),
+        ...(input.dueDate ? { dueDate: input.dueDate } : {}),
+      }));
+
+      await Invoice.insertMany(docs, { session, ordered: true });
+      createdCount = docs.length;
+    });
+
+    if (createdCount === 0) {
+      if (missingFeeStructure > 0 && skipped === 0) {
+        throw new AppError(
+          400,
+          `No matching fee structure found for ${input.termName} (${year.name}). Create one in the Fee Structures tab first.`,
+        );
+      }
+      res.json({
+        success: true,
+        message: `No new invoices created (${skipped} already invoiced, ${missingFeeStructure} missing fee structure)`,
+        data: { created: 0, skipped, missingFeeStructure },
+      });
+      return;
+    }
+
+    res.status(201).json({
+      success: true,
+      message: `Generated ${createdCount} invoice${createdCount === 1 ? '' : 's'}${skipped ? ` (${skipped} skipped — already invoiced)` : ''}`,
+      data: { created: createdCount, skipped, missingFeeStructure },
+    });
+  } catch (err) {
+    if ((err as { code?: number })?.code === 11000) {
+      throw new AppError(409, 'Invoices were concurrently generated for one or more learners. Please refresh and try again.');
+    }
+    throw err;
+  } finally {
+    await session.endSession();
+  }
 });
 
 export const listInvoices = asyncHandler(async (req: Request, res: Response) => {
@@ -484,8 +581,22 @@ export const listInvoices = asyncHandler(async (req: Request, res: Response) => 
 
   let allowedStudentIds: Types.ObjectId[] | null = null;
 
-  // Strict parent isolation: parents can ONLY view invoices for their linked children.
+  // Strict parent isolation: parents can ONLY view non-voided invoices for their linked children.
   if (req.user!.role === 'PARENT') {
+    if (filter.status === 'VOID') {
+      res.json({
+        success: true,
+        data: {
+          invoices: [],
+          summary: { totalBilled: 0, totalCollected: 0, totalBalance: 0, collectionRate: 0 },
+          pagination: { page, limit, total: 0, totalPages: 1 },
+        },
+      });
+      return;
+    }
+    if (!filter.status) {
+      filter.status = { $ne: 'VOID' };
+    }
     allowedStudentIds = await getParentStudentIds(schoolId, req.user!.userId);
     if (allowedStudentIds.length === 0) {
       res.json({
@@ -623,6 +734,14 @@ export const voidInvoice = asyncHandler(async (req: Request, res: Response) => {
   if (doc.amountPaid > 0) {
     throw new AppError(409, 'Cannot void an invoice that already has recorded payments');
   }
+  const hasPending = await Payment.exists({ schoolId, invoiceId: doc._id, status: 'PENDING' });
+  if (hasPending) {
+    throw new AppError(409, 'Cannot void an invoice with a pending payment in progress');
+  }
+  const hasReview = await Payment.exists({ schoolId, invoiceId: doc._id, status: 'NEEDS_REVIEW' });
+  if (hasReview) {
+    throw new AppError(409, 'Cannot void an invoice with a payment awaiting bursar review');
+  }
 
   doc.status = 'VOID';
   doc.balance = 0;
@@ -660,7 +779,7 @@ export const recordManualPayment = asyncHandler(async (req: Request, res: Respon
         throw new AppError(409, `A payment with reference "${input.reference}" has already been recorded`);
       }
 
-      const yearTag = String(new Date().getFullYear());
+      const yearTag = await resolveReceiptYearTag(schoolId, invoice.academicYearId, session);
       const seq = await nextSequence(schoolId, `RCP-${yearTag}`, 1, session);
       const receiptNumber = `RCP-${yearTag}-${String(seq).padStart(4, '0')}`;
 
@@ -727,6 +846,35 @@ export const initializePaystackPayment = asyncHandler(async (req: Request, res: 
     throw new AppError(400, `Amount exceeds remaining balance of KES ${invoice.balance.toLocaleString()}`);
   }
 
+  const cutoff = new Date(Date.now() - 30 * 60_000);
+  const pendingAgg = await Payment.aggregate<{ total: number }>([
+    {
+      $match: {
+        schoolId,
+        invoiceId: invoice._id,
+        status: 'PENDING',
+        createdAt: { $gte: cutoff },
+      },
+    },
+    { $group: { _id: null, total: { $sum: '$amount' } } },
+  ]);
+  const reservedPending = roundKes(pendingAgg[0]?.total ?? 0);
+  const availableBalance = roundKes(Math.max(0, invoice.balance - reservedPending));
+  if (availableBalance <= 0) {
+    throw new AppError(
+      409,
+      'A pending payment already covers the remaining balance on this invoice. Complete it or try again in 30 minutes.',
+    );
+  }
+  if (amount > availableBalance) {
+    throw new AppError(
+      400,
+      reservedPending > 0
+        ? `Amount exceeds available balance of KES ${availableBalance.toLocaleString()} (KES ${reservedPending.toLocaleString()} reserved by pending checkout)`
+        : `Amount exceeds remaining balance of KES ${invoice.balance.toLocaleString()}`,
+    );
+  }
+
   if (req.user!.role === 'PARENT') {
     const childIds = await getParentStudentIds(schoolId, req.user!.userId);
     if (!childIds.some((id) => id.equals(invoice.studentId))) {
@@ -744,10 +892,8 @@ export const initializePaystackPayment = asyncHandler(async (req: Request, res: 
   if (!email) throw new AppError(400, 'A valid email address is required for Paystack checkout');
 
   const reference = `MPOS-${school.code}-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-  const yearTag = String(new Date().getFullYear());
-  const seq = await nextSequence(schoolId, `RCP-${yearTag}`, 1);
-  const receiptNumber = `RCP-${yearTag}-${String(seq).padStart(4, '0')}`;
 
+  // Initialize with Paystack BEFORE allocating a receipt number so failed init calls never burn sequence numbers.
   const init = await paystackService.initializeTransaction({
     email,
     amountKes: amount,
@@ -758,9 +904,13 @@ export const initializePaystackPayment = asyncHandler(async (req: Request, res: 
       schoolId: String(schoolId),
       invoiceId: String(invoice._id),
       studentId: String(invoice.studentId),
-      receiptNumber,
+      reference,
     },
   });
+
+  const yearTag = await resolveReceiptYearTag(schoolId, invoice.academicYearId);
+  const seq = await nextSequence(schoolId, `RCP-${yearTag}`, 1);
+  const receiptNumber = `RCP-${yearTag}-${String(seq).padStart(4, '0')}`;
 
   const payment = await Payment.create({
     schoolId,
@@ -803,14 +953,17 @@ export const verifyPaystackPayment = asyncHandler(async (req: Request, res: Resp
   }
 
   // Already settled (e.g. webhook ran first or page refreshed) — return immediately.
-  if (existing.status === 'SUCCESS') {
+  if (existing.status === 'SUCCESS' || existing.status === 'NEEDS_REVIEW') {
     const [payment, invoice] = await Promise.all([
       populatePayment(Payment.findOne({ _id: existing._id, schoolId })).lean(),
       populateInvoice(Invoice.findOne({ _id: existing.invoiceId, schoolId })).lean(),
     ]);
     res.json({
       success: true,
-      message: 'Payment verified successfully',
+      message:
+        existing.status === 'NEEDS_REVIEW'
+          ? 'Payment received and flagged for bursar review'
+          : 'Payment verified successfully',
       data: { payment, invoice, alreadySettled: true },
     });
     return;
@@ -836,9 +989,11 @@ export const verifyPaystackPayment = asyncHandler(async (req: Request, res: Resp
     message:
       payment?.status === 'SUCCESS'
         ? 'Payment verified successfully'
-        : payment?.status === 'FAILED'
-          ? 'Payment failed or was cancelled'
-          : 'Payment is still pending confirmation',
+        : payment?.status === 'NEEDS_REVIEW'
+          ? 'Payment received and flagged for bursar review'
+          : payment?.status === 'FAILED'
+            ? 'Payment failed or was cancelled'
+            : 'Payment is still pending confirmation',
     data: { payment, invoice, alreadySettled: settled.alreadySettled },
   });
 });
