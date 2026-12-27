@@ -5,11 +5,15 @@ import type {
   AdmitStudentPayload,
   AdmitStudentResponse,
   ApiEnvelope,
+  AssessmentGridResponse,
+  AssessmentType,
   AssignmentsResponse,
   AuthUser,
   BoardingStatus,
+  BulkUpsertAssessmentsPayload,
   CreateAssignmentPayload,
   CreateFeeStructurePayload,
+  CreatePortfolioPayload,
   CreateStaffPayload,
   CurrentAcademicContext,
   CurriculumLevel,
@@ -28,18 +32,22 @@ import type {
   PaginatedPayments,
   PaginatedStudents,
   ParentOption,
+  ParentReportCardsResponse,
   Payment,
   PaymentMethod,
   PaymentStatus,
   PaystackInitResponse,
   PaystackVerifyResponse,
+  PortfolioItem,
   PromoteStudentsPayload,
   PromoteStudentsResult,
+  ReportCardResponse,
   Role,
   School,
   SchoolSummary,
   SeedCbeResult,
   StaffMember,
+  StaffReportCardsResponse,
   Stream,
   Student,
   StudentSibling,
@@ -47,6 +55,7 @@ import type {
   TeacherAssignment,
   TeacherOption,
   TermName,
+  TermReport,
   UpdateFeeStructurePayload,
   UpdateStaffPayload,
   UpdateStudentPayload,
@@ -278,4 +287,95 @@ export const financeApi = {
     studentId?: string;
     search?: string;
   }) => (await api.get<ApiEnvelope<PaginatedPayments>>('/finance/payments', { params })).data.data,
+};
+
+// ---- CBE Assessments, Report Cards & Portfolios (Sprint 5)
+
+export const assessmentsApi = {
+  getGrid: async (params: {
+    academicYearId: string;
+    termName: TermName;
+    streamId: string;
+    learningAreaId: string;
+    assessmentType: AssessmentType;
+    strandName?: string;
+  }) => (await api.get<ApiEnvelope<AssessmentGridResponse>>('/assessments/grid', { params })).data.data,
+
+  bulkUpsert: async (payload: BulkUpsertAssessmentsPayload) =>
+    (
+      await api.post<
+        ApiEnvelope<{ upsertedCount: number; modifiedCount: number; matchedCount: number; totalSaved: number }> & {
+          message: string;
+        }
+      >('/assessments/bulk-upsert', payload)
+    ).data,
+
+  listStaffReportCards: async (params?: {
+    academicYearId?: string;
+    termName?: TermName;
+    gradeId?: string;
+    streamId?: string;
+  }) => (await api.get<ApiEnvelope<StaffReportCardsResponse>>('/assessments/report-cards', { params })).data.data,
+
+  listParentReportCards: async () =>
+    (await api.get<ApiEnvelope<ParentReportCardsResponse>>('/assessments/report-cards')).data.data,
+
+  getReportCard: async (studentId: string, params?: { academicYearId?: string; termName?: TermName }) =>
+    (await api.get<ApiEnvelope<ReportCardResponse>>(`/assessments/report-card/${studentId}`, { params })).data.data,
+
+  updateReportRemarks: async (
+    studentId: string,
+    payload: {
+      academicYearId: string;
+      termName: TermName;
+      classTeacherRemark?: string | null;
+      headTeacherRemark?: string | null;
+      nextTermOpensOn?: string | null;
+      isPublished?: boolean;
+    },
+  ) =>
+    (
+      await api.put<ApiEnvelope<{ termReport: TermReport }> & { message: string }>(
+        `/assessments/report-card/${studentId}/remarks`,
+        payload,
+      )
+    ).data,
+
+  publishStreamReports: async (payload: {
+    academicYearId: string;
+    termName: TermName;
+    streamId: string;
+    isPublished: boolean;
+  }) =>
+    (
+      await api.post<ApiEnvelope<{ count: number; isPublished: boolean }> & { message: string }>(
+        '/assessments/report-cards/publish',
+        payload,
+      )
+    ).data,
+
+  downloadKnecCsv: async (params: {
+    academicYearId: string;
+    termName: TermName;
+    gradeId: string;
+    streamId?: string;
+  }) => {
+    const res = await api.get<Blob>('/assessments/export/knec', { params, responseType: 'blob' });
+    const disposition = String(res.headers['content-disposition'] ?? '');
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename = match?.[1] ?? `KNEC-CBA-${params.termName.replace(/\s+/g, '_')}.csv`;
+    return { blob: res.data, filename };
+  },
+
+  listPortfolios: async (params?: {
+    studentId?: string;
+    learningAreaId?: string;
+    academicYearId?: string;
+    termName?: TermName;
+  }) => (await api.get<ApiEnvelope<{ items: PortfolioItem[] }>>('/assessments/portfolios', { params })).data.data.items,
+
+  createPortfolio: async (payload: CreatePortfolioPayload) =>
+    (await api.post<ApiEnvelope<{ item: PortfolioItem }>>('/assessments/portfolios', payload)).data.data.item,
+
+  deletePortfolio: async (id: string) => void (await api.delete(`/assessments/portfolios/${id}`)),
 };

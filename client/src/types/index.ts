@@ -616,3 +616,265 @@ export interface PaystackVerifyResponse {
   invoice: Invoice | null;
   alreadySettled: boolean;
 }
+
+// ---------------------------------------------------------------- Sprint 5: CBE Assessments
+
+export const ASSESSMENT_STAFF_ROLES: Role[] = [
+  'SCHOOL_ADMIN',
+  'DEPUTY_HEAD',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+];
+export const ASSESSMENT_ACCESS_ROLES: Role[] = [
+  'SCHOOL_ADMIN',
+  'DEPUTY_HEAD',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+  'PARENT',
+];
+export const REPORT_REMARK_ROLES: Role[] = ['SCHOOL_ADMIN', 'DEPUTY_HEAD', 'CLASS_TEACHER'];
+
+export type CbeRubric = 'EE' | 'ME' | 'AE' | 'BE';
+export const CBE_RUBRICS: CbeRubric[] = ['EE', 'ME', 'AE', 'BE'];
+export const RUBRIC_POINTS: Record<CbeRubric, number> = {
+  EE: 4,
+  ME: 3,
+  AE: 2,
+  BE: 1,
+};
+export const RUBRIC_LABELS: Record<CbeRubric, string> = {
+  EE: 'Exceeding Expectations',
+  ME: 'Meeting Expectations',
+  AE: 'Approaching Expectations',
+  BE: 'Below Expectations',
+};
+
+export type AssessmentType = 'FORMATIVE' | 'SUMMATIVE' | 'SBA' | 'PRACTICAL' | 'CSL';
+export const ASSESSMENT_TYPES: AssessmentType[] = ['FORMATIVE', 'SUMMATIVE', 'SBA', 'PRACTICAL', 'CSL'];
+export const ASSESSMENT_TYPE_LABELS: Record<AssessmentType, string> = {
+  FORMATIVE: 'Formative',
+  SUMMATIVE: 'Summative',
+  SBA: 'School-Based Assessment (SBA)',
+  PRACTICAL: 'Practical',
+  CSL: 'Community Service Learning (CSL)',
+};
+
+export interface AssessmentRecord {
+  _id: string;
+  academicYearId: string;
+  termName: TermName;
+  gradeId: string;
+  streamId: string;
+  studentId: string;
+  learningAreaId: string;
+  assessmentType: AssessmentType;
+  strandName: string;
+  subStrandName?: string;
+  rubric: CbeRubric;
+  points: number;
+  scorePercentage?: number;
+  teacherRemark?: string;
+  assessedBy: string;
+  updatedAt: string;
+}
+
+export interface AssessmentGridRow {
+  student: {
+    _id: string;
+    admissionNumber: string;
+    upi?: string;
+    firstName: string;
+    middleName?: string;
+    lastName: string;
+    gender: Gender;
+  };
+  assessment: AssessmentRecord | null;
+}
+
+export interface AssessmentGridResponse {
+  meta: {
+    academicYear: { _id: string; name: string };
+    termName: TermName;
+    grade: { _id: string; name: string; level: CurriculumLevel };
+    stream: { _id: string; name: string };
+    learningArea: LearningArea;
+    assessmentType: AssessmentType;
+    strandName: string;
+  };
+  rows: AssessmentGridRow[];
+}
+
+export interface BulkUpsertAssessmentsPayload {
+  academicYearId: string;
+  termName: TermName;
+  streamId: string;
+  learningAreaId: string;
+  assessmentType: AssessmentType;
+  strandName?: string;
+  subStrandName?: string;
+  entries: {
+    studentId: string;
+    rubric: CbeRubric;
+    scorePercentage?: number | null;
+    teacherRemark?: string | null;
+  }[];
+}
+
+export interface TermReport {
+  _id: string;
+  academicYearId: string | { _id: string; name: string };
+  termName: TermName;
+  studentId: string;
+  classTeacherRemark?: string;
+  headTeacherRemark?: string;
+  nextTermOpensOn?: string;
+  isPublished: boolean;
+  updatedAt: string;
+}
+
+export interface StaffReportCardRow {
+  student: {
+    _id: string;
+    admissionNumber: string;
+    upi?: string;
+    firstName: string;
+    middleName?: string;
+    lastName: string;
+    currentGradeId: { _id: string; name: string; level: CurriculumLevel } | null;
+    currentStreamId: { _id: string; name: string } | null;
+  };
+  termReport: TermReport | null;
+  assessedLearningAreas: number;
+}
+
+export interface StaffReportCardsResponse {
+  academicYear: { _id: string; name: string };
+  termName: TermName;
+  rows: StaffReportCardRow[];
+}
+
+export interface ParentPublishedReport {
+  _id: string;
+  academicYearId: { _id: string; name: string } | null;
+  termName: TermName;
+  studentId: {
+    _id: string;
+    firstName: string;
+    middleName?: string;
+    lastName: string;
+    admissionNumber: string;
+    upi?: string;
+    currentGradeId: { _id: string; name: string; level: CurriculumLevel } | null;
+    currentStreamId: { _id: string; name: string } | null;
+  } | null;
+  isPublished: boolean;
+  updatedAt: string;
+}
+
+export interface ParentReportCardsResponse {
+  children: {
+    _id: string;
+    firstName: string;
+    middleName?: string;
+    lastName: string;
+    admissionNumber: string;
+    upi?: string;
+    currentGradeId: { _id: string; name: string; level: CurriculumLevel } | null;
+    currentStreamId: { _id: string; name: string } | null;
+  }[];
+  publishedReports: ParentPublishedReport[];
+}
+
+export interface ReportCardEntry {
+  _id: string;
+  assessmentType: AssessmentType;
+  strandName: string;
+  subStrandName?: string;
+  rubric: CbeRubric;
+  rubricLabel: string;
+  points: number;
+  scorePercentage: number | null;
+  teacherRemark: string;
+}
+
+export interface ReportCardLearningArea {
+  learningArea: { _id: string; name: string; code: string; level: CurriculumLevel; isCore: boolean };
+  averagePoints: number;
+  overallRubric: CbeRubric;
+  overallRubricLabel: string;
+  averageScorePercentage: number | null;
+  teacherRemarks: string;
+  entries: ReportCardEntry[];
+}
+
+export interface ReportCardResponse {
+  school: {
+    name: string;
+    code: string;
+    email?: string;
+    phone?: string;
+    address?: string;
+    logoUrl?: string;
+  };
+  academicYear: { _id: string; name: string };
+  termName: TermName;
+  student: {
+    _id: string;
+    admissionNumber: string;
+    upi?: string;
+    firstName: string;
+    middleName?: string;
+    lastName: string;
+    gender: Gender;
+    dateOfBirth: string;
+    currentGradeId: { _id: string; name: string; level: CurriculumLevel } | null;
+    currentStreamId: {
+      _id: string;
+      name: string;
+      classTeacherId?: { _id: string; firstName: string; lastName: string } | null;
+    } | null;
+  };
+  termReport: TermReport | null;
+  learningAreas: ReportCardLearningArea[];
+  summary: {
+    assessedLearningAreas: number;
+    overallAveragePoints: number | null;
+    overallRubric: CbeRubric | null;
+    overallRubricLabel: string | null;
+  };
+}
+
+export interface PortfolioItem {
+  _id: string;
+  studentId: {
+    _id: string;
+    firstName: string;
+    middleName?: string;
+    lastName: string;
+    admissionNumber: string;
+    currentGradeId?: { _id: string; name: string } | null;
+    currentStreamId?: { _id: string; name: string } | null;
+  } | null;
+  academicYearId: { _id: string; name: string } | null;
+  termName: TermName;
+  learningAreaId: { _id: string; name: string; code: string; level: CurriculumLevel } | null;
+  strandName?: string;
+  title: string;
+  description?: string;
+  evidenceUrl?: string;
+  rubric?: CbeRubric;
+  uploadedBy?: { _id: string; firstName: string; lastName: string; role: Role } | null;
+  createdAt: string;
+}
+
+export interface CreatePortfolioPayload {
+  studentId: string;
+  academicYearId?: string;
+  termName: TermName;
+  learningAreaId: string;
+  strandName?: string;
+  title: string;
+  description?: string;
+  evidenceUrl?: string;
+  rubric?: CbeRubric;
+}

@@ -56,4 +56,19 @@ export type ManualPaymentMethod = (typeof MANUAL_PAYMENT_METHODS)[number];
 export const PAYMENT_STATUSES = ['PENDING', 'SUCCESS', 'FAILED'] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
+export const ASSESSMENT_STAFF_ROLES: Role[] = [
+  'SCHOOL_ADMIN',
+  'DEPUTY_HEAD',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+];
+export const ASSESSMENT_ACCESS_ROLES: Role[] = [
+  'SCHOOL_ADMIN',
+  'DEPUTY_HEAD',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+  'PARENT',
+];
+export const REPORT_REMARK_ROLES: Role[] = ['SCHOOL_ADMIN', 'DEPUTY_HEAD', 'CLASS_TEACHER'];
+
 export * from './cbe';

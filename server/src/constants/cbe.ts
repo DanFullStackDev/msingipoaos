@@ -85,3 +85,32 @@ export const LEARNING_AREA_CATALOG: Record<CurriculumLevel, LearningAreaDef[]> =
     { name: 'Religious Education', code: 'REL' },
   ],
 };
+
+/** 4-point CBE assessment rubric (see PROJECT_SPEC.md §4). */
+export const CBE_RUBRICS = ['EE', 'ME', 'AE', 'BE'] as const;
+export type CbeRubric = (typeof CBE_RUBRICS)[number];
+
+export const RUBRIC_POINTS: Record<CbeRubric, number> = {
+  EE: 4,
+  ME: 3,
+  AE: 2,
+  BE: 1,
+};
+
+export const RUBRIC_LABELS: Record<CbeRubric, string> = {
+  EE: 'Exceeding Expectations',
+  ME: 'Meeting Expectations',
+  AE: 'Approaching Expectations',
+  BE: 'Below Expectations',
+};
+
+export const ASSESSMENT_TYPES = ['FORMATIVE', 'SUMMATIVE', 'SBA', 'PRACTICAL', 'CSL'] as const;
+export type AssessmentType = (typeof ASSESSMENT_TYPES)[number];
+
+/** Converts average rubric points (1.0–4.0) to overall CBE rubric level. */
+export function pointsToRubric(avg: number): CbeRubric {
+  if (avg >= 3.5) return 'EE';
+  if (avg >= 2.5) return 'ME';
+  if (avg >= 1.5) return 'AE';
+  return 'BE';
+}

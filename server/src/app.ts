@@ -9,6 +9,7 @@ import academicsRoutes from './routes/academics.routes';
 import staffRoutes from './routes/staff.routes';
 import studentRoutes from './routes/student.routes';
 import financeRoutes from './routes/finance.routes';
+import assessmentRoutes from './routes/assessment.routes';
 import { handlePaystackWebhook } from './controllers/finance.controller';
 import { errorHandler, notFound } from './middleware/error.middleware';
 
@@ -41,6 +42,7 @@ export function createApp() {
   app.use('/api/v1/staff', staffRoutes);
   app.use('/api/v1/students', studentRoutes);
   app.use('/api/v1/finance', financeRoutes);
+  app.use('/api/v1/assessments', assessmentRoutes);
 
   app.use(notFound);
   app.use(errorHandler);
