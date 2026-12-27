@@ -38,4 +38,22 @@ export type StudentStatus = (typeof STUDENT_STATUSES)[number];
 export const GUARDIAN_RELATIONSHIPS = ['FATHER', 'MOTHER', 'GUARDIAN'] as const;
 export type GuardianRelationship = (typeof GUARDIAN_RELATIONSHIPS)[number];
 
+export const FINANCE_ADMIN_ROLES: Role[] = ['SCHOOL_ADMIN', 'BURSAR'];
+export const FINANCE_ACCESS_ROLES: Role[] = ['SCHOOL_ADMIN', 'BURSAR', 'PARENT'];
+
+export const FEE_BOARDING_SCOPES = ['DAY', 'BOARDING', 'ALL'] as const;
+export type FeeBoardingScope = (typeof FEE_BOARDING_SCOPES)[number];
+
+export const INVOICE_STATUSES = ['UNPAID', 'PARTIAL', 'PAID', 'VOID'] as const;
+export type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
+
+export const PAYMENT_METHODS = ['PAYSTACK', 'MPESA_MANUAL', 'BANK_TRANSFER', 'CASH'] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+export const MANUAL_PAYMENT_METHODS = ['MPESA_MANUAL', 'BANK_TRANSFER', 'CASH'] as const;
+export type ManualPaymentMethod = (typeof MANUAL_PAYMENT_METHODS)[number];
+
+export const PAYMENT_STATUSES = ['PENDING', 'SUCCESS', 'FAILED'] as const;
+export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
+
 export * from './cbe';

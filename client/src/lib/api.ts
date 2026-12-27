@@ -9,16 +9,30 @@ import type {
   AuthUser,
   BoardingStatus,
   CreateAssignmentPayload,
+  CreateFeeStructurePayload,
   CreateStaffPayload,
   CurrentAcademicContext,
   CurriculumLevel,
+  FeeStructure,
   Gender,
+  GenerateInvoicesPayload,
+  GenerateInvoicesResult,
   Grade,
+  Invoice,
+  InvoiceStatus,
   LearningArea,
   LoginResponse,
+  ManualPaymentPayload,
   OnboardSchoolPayload,
+  PaginatedInvoices,
+  PaginatedPayments,
   PaginatedStudents,
   ParentOption,
+  Payment,
+  PaymentMethod,
+  PaymentStatus,
+  PaystackInitResponse,
+  PaystackVerifyResponse,
   PromoteStudentsPayload,
   PromoteStudentsResult,
   Role,
@@ -33,6 +47,7 @@ import type {
   TeacherAssignment,
   TeacherOption,
   TermName,
+  UpdateFeeStructurePayload,
   UpdateStaffPayload,
   UpdateStudentPayload,
   YearPayload,
@@ -208,4 +223,59 @@ export const studentsApi = {
     (await api.patch<ApiEnvelope<{ student: Student }>>(`/students/${id}`, payload)).data.data.student,
   promote: async (payload: PromoteStudentsPayload) =>
     (await api.post<ApiEnvelope<PromoteStudentsResult> & { message: string }>('/students/promote', payload)).data,
+};
+
+// ---- Finance & Paystack (Sprint 4)
+
+export const financeApi = {
+  // Fee structures
+  listFeeStructures: async (params?: { academicYearId?: string; termName?: TermName; level?: CurriculumLevel }) =>
+    (await api.get<ApiEnvelope<{ feeStructures: FeeStructure[] }>>('/finance/fee-structures', { params })).data.data
+      .feeStructures,
+  createFeeStructure: async (payload: CreateFeeStructurePayload) =>
+    (await api.post<ApiEnvelope<{ feeStructure: FeeStructure }>>('/finance/fee-structures', payload)).data.data
+      .feeStructure,
+  updateFeeStructure: async (id: string, payload: UpdateFeeStructurePayload) =>
+    (await api.patch<ApiEnvelope<{ feeStructure: FeeStructure }>>(`/finance/fee-structures/${id}`, payload)).data
+      .data.feeStructure,
+  deleteFeeStructure: async (id: string) => void (await api.delete(`/finance/fee-structures/${id}`)),
+
+  // Invoices
+  generateInvoices: async (payload: GenerateInvoicesPayload) =>
+    (await api.post<ApiEnvelope<GenerateInvoicesResult> & { message: string }>('/finance/invoices/generate', payload))
+      .data,
+  listInvoices: async (params?: {
+    page?: number;
+    limit?: number;
+    academicYearId?: string;
+    termName?: TermName;
+    status?: InvoiceStatus;
+    gradeId?: string;
+    studentId?: string;
+    search?: string;
+  }) => (await api.get<ApiEnvelope<PaginatedInvoices>>('/finance/invoices', { params })).data.data,
+  voidInvoice: async (id: string) =>
+    (await api.patch<ApiEnvelope<{ invoice: Invoice }>>(`/finance/invoices/${id}/void`)).data.data.invoice,
+
+  // Payments & Paystack
+  recordManualPayment: async (payload: ManualPaymentPayload) =>
+    (await api.post<ApiEnvelope<{ payment: Payment; invoice: Invoice }> & { message: string }>(
+      '/finance/payments/manual',
+      payload,
+    )).data,
+  initializePaystack: async (payload: { invoiceId: string; amount: number; email?: string }) =>
+    (await api.post<ApiEnvelope<PaystackInitResponse>>('/finance/payments/paystack/initialize', payload)).data.data,
+  verifyPaystack: async (reference: string) =>
+    (await api.get<ApiEnvelope<PaystackVerifyResponse> & { message: string }>(
+      `/finance/paystack/verify/${encodeURIComponent(reference)}`,
+    )).data,
+  listPayments: async (params?: {
+    page?: number;
+    limit?: number;
+    method?: PaymentMethod;
+    status?: PaymentStatus;
+    invoiceId?: string;
+    studentId?: string;
+    search?: string;
+  }) => (await api.get<ApiEnvelope<PaginatedPayments>>('/finance/payments', { params })).data.data,
 };

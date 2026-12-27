@@ -416,3 +416,203 @@ export interface PromoteStudentsResult {
   modifiedCount: number;
   action: 'PROMOTE' | 'GRADUATE';
 }
+
+// ---------------------------------------------------------------- Sprint 4: Finance
+
+export const FINANCE_ADMIN_ROLES: Role[] = ['SCHOOL_ADMIN', 'BURSAR'];
+export const FINANCE_ACCESS_ROLES: Role[] = ['SCHOOL_ADMIN', 'BURSAR', 'PARENT'];
+
+export type FeeBoardingScope = 'DAY' | 'BOARDING' | 'ALL';
+export const FEE_BOARDING_SCOPES: FeeBoardingScope[] = ['ALL', 'DAY', 'BOARDING'];
+export const FEE_BOARDING_LABELS: Record<FeeBoardingScope, string> = {
+  ALL: 'All (Day & Boarding)',
+  DAY: 'Day only',
+  BOARDING: 'Boarding only',
+};
+
+export type InvoiceStatus = 'UNPAID' | 'PARTIAL' | 'PAID' | 'VOID';
+export const INVOICE_STATUSES: InvoiceStatus[] = ['UNPAID', 'PARTIAL', 'PAID', 'VOID'];
+export const INVOICE_STATUS_LABELS: Record<InvoiceStatus, string> = {
+  UNPAID: 'Unpaid',
+  PARTIAL: 'Partial',
+  PAID: 'Paid',
+  VOID: 'Void',
+};
+
+export type PaymentMethod = 'PAYSTACK' | 'MPESA_MANUAL' | 'BANK_TRANSFER' | 'CASH';
+export type ManualPaymentMethod = 'MPESA_MANUAL' | 'BANK_TRANSFER' | 'CASH';
+export const PAYMENT_METHODS: PaymentMethod[] = ['PAYSTACK', 'MPESA_MANUAL', 'BANK_TRANSFER', 'CASH'];
+export const MANUAL_PAYMENT_METHODS: ManualPaymentMethod[] = ['MPESA_MANUAL', 'BANK_TRANSFER', 'CASH'];
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  PAYSTACK: 'Paystack (Online)',
+  MPESA_MANUAL: 'M-Pesa (Manual)',
+  BANK_TRANSFER: 'Bank Transfer',
+  CASH: 'Cash',
+};
+
+export type PaymentStatus = 'PENDING' | 'SUCCESS' | 'FAILED';
+export const PAYMENT_STATUSES: PaymentStatus[] = ['PENDING', 'SUCCESS', 'FAILED'];
+export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
+  PENDING: 'Pending',
+  SUCCESS: 'Success',
+  FAILED: 'Failed',
+};
+
+export interface FeeItem {
+  name: string;
+  amount: number;
+  isOptional: boolean;
+}
+
+export interface FeeStructure {
+  _id: string;
+  academicYearId: { _id: string; name: string } | null;
+  termName: TermName;
+  level: CurriculumLevel;
+  gradeId: { _id: string; name: string; order?: number } | null;
+  boardingStatus: FeeBoardingScope;
+  items: FeeItem[];
+  totalMandatoryAmount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InvoiceItem {
+  name: string;
+  amount: number;
+}
+
+export interface Invoice {
+  _id: string;
+  invoiceNumber: string;
+  studentId: {
+    _id: string;
+    firstName: string;
+    middleName?: string;
+    lastName: string;
+    admissionNumber: string;
+    boardingStatus?: BoardingStatus;
+    currentGradeId?: { _id: string; name: string; level?: CurriculumLevel } | null;
+    currentStreamId?: { _id: string; name: string } | null;
+  } | null;
+  academicYearId: { _id: string; name: string } | null;
+  termName: TermName;
+  items: InvoiceItem[];
+  totalAmount: number;
+  amountPaid: number;
+  balance: number;
+  status: InvoiceStatus;
+  dueDate?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InvoiceSummary {
+  totalBilled: number;
+  totalCollected: number;
+  totalBalance: number;
+  collectionRate: number;
+}
+
+export interface PaginatedInvoices {
+  invoices: Invoice[];
+  summary: InvoiceSummary;
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export interface Payment {
+  _id: string;
+  receiptNumber: string;
+  invoiceId: {
+    _id: string;
+    invoiceNumber: string;
+    termName: TermName;
+    totalAmount: number;
+    amountPaid: number;
+    balance: number;
+    status: InvoiceStatus;
+  } | null;
+  studentId: {
+    _id: string;
+    firstName: string;
+    middleName?: string;
+    lastName: string;
+    admissionNumber: string;
+  } | null;
+  amount: number;
+  method: PaymentMethod;
+  reference: string;
+  status: PaymentStatus;
+  paidAt?: string;
+  recordedBy?: { _id: string; firstName: string; lastName: string; role: Role } | null;
+  notes?: string;
+  paystackData?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface PaginatedPayments {
+  payments: Payment[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export interface CreateFeeStructurePayload {
+  academicYearId?: string;
+  termName: TermName;
+  level: CurriculumLevel;
+  gradeId?: string | null;
+  boardingStatus: FeeBoardingScope;
+  items: FeeItem[];
+}
+
+export interface UpdateFeeStructurePayload {
+  gradeId?: string | null;
+  boardingStatus?: FeeBoardingScope;
+  items?: FeeItem[];
+}
+
+export interface GenerateInvoicesPayload {
+  academicYearId?: string;
+  termName: TermName;
+  level?: CurriculumLevel;
+  gradeId?: string;
+  includeOptionalItems?: boolean;
+  dueDate?: string;
+}
+
+export interface GenerateInvoicesResult {
+  created: number;
+  skipped: number;
+  missingFeeStructure: number;
+}
+
+export interface ManualPaymentPayload {
+  invoiceId: string;
+  amount: number;
+  method: ManualPaymentMethod;
+  reference: string;
+  paidAt?: string;
+  notes?: string;
+}
+
+export interface PaystackInitResponse {
+  authorizationUrl: string;
+  reference: string;
+  receiptNumber: string;
+  paymentId: string;
+}
+
+export interface PaystackVerifyResponse {
+  payment: Payment;
+  invoice: Invoice | null;
+  alreadySettled: boolean;
+}

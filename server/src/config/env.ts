@@ -12,6 +12,9 @@ const envSchema = z.object({
   CLIENT_URL: z.string().default('http://localhost:3000'),
   SUPER_ADMIN_EMAIL: z.string().optional(),
   SUPER_ADMIN_PASSWORD: z.string().optional(),
+  PAYSTACK_SECRET_KEY: z.string().optional(),
+  PAYSTACK_WEBHOOK_SECRET: z.string().optional(),
+  PAYSTACK_CALLBACK_URL: z.string().default('http://localhost:3000/dashboard/finance/verify'),
 });
 
 const parsed = envSchema.safeParse(process.env);

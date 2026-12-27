@@ -8,6 +8,8 @@ import schoolRoutes from './routes/school.routes';
 import academicsRoutes from './routes/academics.routes';
 import staffRoutes from './routes/staff.routes';
 import studentRoutes from './routes/student.routes';
+import financeRoutes from './routes/finance.routes';
+import { handlePaystackWebhook } from './controllers/finance.controller';
 import { errorHandler, notFound } from './middleware/error.middleware';
 
 export function createApp() {
@@ -19,6 +21,12 @@ export function createApp() {
       origin: env.CLIENT_URL.split(',').map((s) => s.trim()),
       credentials: true,
     }),
+  );
+  // Raw body parser for Paystack webhook MUST come BEFORE express.json().
+  app.post(
+    '/api/v1/finance/paystack/webhook',
+    express.raw({ type: 'application/json' }),
+    handlePaystackWebhook,
   );
   app.use(express.json({ limit: '1mb' }));
   if (env.NODE_ENV !== 'test') app.use(morgan(env.NODE_ENV === 'production' ? 'combined' : 'dev'));
@@ -32,6 +40,7 @@ export function createApp() {
   app.use('/api/v1/academics', academicsRoutes);
   app.use('/api/v1/staff', staffRoutes);
   app.use('/api/v1/students', studentRoutes);
+  app.use('/api/v1/finance', financeRoutes);
 
   app.use(notFound);
   app.use(errorHandler);
