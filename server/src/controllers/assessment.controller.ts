@@ -22,6 +22,7 @@ import { Student } from '../models/Student';
 import { TeacherAssignment } from '../models/TeacherAssignment';
 import { TermReport } from '../models/TermReport';
 import { AppError, asyncHandler } from '../utils/http';
+import { getTeacherAssignedStreamIds } from '../utils/teacherScope';
 import { getSchoolId, toObjectId } from '../utils/tenant';
 import {
   bulkUpsertAssessmentsSchema,
@@ -349,17 +350,18 @@ export const listReportCards = asyncHandler(async (req: Request, res: Response) 
   if (typeof req.query.gradeId === 'string' && req.query.gradeId !== '') {
     studentFilter.currentGradeId = toObjectId(req.query.gradeId, 'grade');
   }
+  const isTeacher = req.user!.role === 'CLASS_TEACHER' || req.user!.role === 'SUBJECT_TEACHER';
+  const allowedStreamIds = isTeacher
+    ? await getTeacherAssignedStreamIds(schoolId, req.user!.role, req.user!.userId, year._id)
+    : null;
+
   if (typeof req.query.streamId === 'string' && req.query.streamId !== '') {
-    studentFilter.currentStreamId = toObjectId(req.query.streamId, 'stream');
-  } else if (req.user!.role === 'CLASS_TEACHER' || req.user!.role === 'SUBJECT_TEACHER') {
-    const teacherId = toObjectId(req.user!.userId, 'user');
-    const [ctStreams, assigned] = await Promise.all([
-      Stream.find({ schoolId, classTeacherId: teacherId }).select('_id').lean(),
-      TeacherAssignment.find({ schoolId, academicYearId: year._id, teacherId }).select('streamId').lean(),
-    ]);
-    const allowedStreamIds = [
-      ...new Set([...ctStreams.map((s) => String(s._id)), ...assigned.map((a) => String(a.streamId))]),
-    ].map((id) => new Types.ObjectId(id));
+    const requestedStreamId = toObjectId(req.query.streamId, 'stream');
+    if (allowedStreamIds && !allowedStreamIds.some((id) => id.equals(requestedStreamId))) {
+      throw new AppError(403, 'You are not assigned to view report cards for this stream');
+    }
+    studentFilter.currentStreamId = requestedStreamId;
+  } else if (allowedStreamIds) {
     studentFilter.currentStreamId = { $in: allowedStreamIds };
   }
 
@@ -446,6 +448,32 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
     if (!termReport?.isPublished) {
       throw new AppError(403, 'This report card has not been published yet');
     }
+  } else if (req.user!.role === 'CLASS_TEACHER' || req.user!.role === 'SUBJECT_TEACHER') {
+    const allowedStreamIds = await getTeacherAssignedStreamIds(
+      schoolId,
+      req.user!.role,
+      req.user!.userId,
+      year._id,
+    );
+    const currentStreamObj = student.currentStreamId as unknown as { _id?: Types.ObjectId } | null;
+    const inAllowedCurrentStream = Boolean(
+      currentStreamObj?._id && allowedStreamIds.some((id) => id.equals(currentStreamObj._id!)),
+    );
+    const hasScopedTermAssessment =
+      !inAllowedCurrentStream && allowedStreamIds.length > 0
+        ? Boolean(
+            await Assessment.exists({
+              schoolId,
+              academicYearId: year._id,
+              termName,
+              studentId,
+              streamId: { $in: allowedStreamIds },
+            }),
+          )
+        : false;
+    if (!inAllowedCurrentStream && !hasScopedTermAssessment) {
+      throw new AppError(403, 'You do not have permission to view this learner’s report card');
+    }
   }
 
   const assessments = await Assessment.find({
@@ -522,13 +550,26 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
       : null;
   const overallRubric = overallAveragePoints !== null ? pointsToRubric(overallAveragePoints) : null;
 
+  const reportStudent = {
+    _id: student._id,
+    firstName: student.firstName,
+    middleName: student.middleName,
+    lastName: student.lastName,
+    admissionNumber: student.admissionNumber,
+    upi: student.upi,
+    gender: student.gender,
+    currentGradeId: student.currentGradeId,
+    currentStreamId: student.currentStreamId,
+    photoUrl: student.photoUrl,
+  };
+
   res.json({
     success: true,
     data: {
       school,
       academicYear: year,
       termName,
-      student,
+      student: reportStudent,
       termReport: termReport ?? null,
       learningAreas,
       summary: {
@@ -671,10 +712,18 @@ export const exportKnecCsv = asyncHandler(async (req: Request, res: Response) =>
   if (!year) throw new AppError(404, 'Academic year not found');
   if (!grade) throw new AppError(404, 'Grade not found');
 
+  const isTeacher = req.user!.role === 'CLASS_TEACHER' || req.user!.role === 'SUBJECT_TEACHER';
+  const allowedStreamIds = isTeacher
+    ? await getTeacherAssignedStreamIds(schoolId, req.user!.role, req.user!.userId, academicYearId)
+    : null;
+
   let streamName = 'ALL';
   if (streamId) {
     const stream = await Stream.findOne({ _id: streamId, schoolId, gradeId }).select('name').lean();
     if (!stream) throw new AppError(404, 'Stream not found in this grade');
+    if (allowedStreamIds && !allowedStreamIds.some((id) => id.equals(streamId))) {
+      throw new AppError(403, 'You are not assigned to export assessments for this stream');
+    }
     streamName = stream.name;
   }
 
@@ -683,7 +732,7 @@ export const exportKnecCsv = asyncHandler(async (req: Request, res: Response) =>
     academicYearId,
     termName: termRaw as TermName,
     gradeId,
-    ...(streamId ? { streamId } : {}),
+    ...(streamId ? { streamId } : allowedStreamIds ? { streamId: { $in: allowedStreamIds } } : {}),
   })
     .populate('studentId', 'upi admissionNumber firstName middleName lastName')
     .populate('gradeId', 'name')
@@ -779,6 +828,38 @@ export const listPortfolios = asyncHandler(async (req: Request, res: Response) =
       filter.studentId = { $in: allowed };
     } else {
       filter.studentId = { $in: childIds };
+    }
+  } else if (req.user!.role === 'CLASS_TEACHER' || req.user!.role === 'SUBJECT_TEACHER') {
+    const yearId =
+      typeof req.query.academicYearId === 'string' && req.query.academicYearId !== ''
+        ? toObjectId(req.query.academicYearId, 'academic year')
+        : undefined;
+    const allowedStreamIds = await getTeacherAssignedStreamIds(
+      schoolId,
+      req.user!.role,
+      req.user!.userId,
+      yearId,
+    );
+    const allowedStudents =
+      allowedStreamIds.length > 0
+        ? await Student.find({ schoolId, currentStreamId: { $in: allowedStreamIds } })
+            .select('_id')
+            .lean()
+        : [];
+    const allowedStudentIds = allowedStudents.map((s) => s._id);
+
+    if (typeof req.query.studentId === 'string' && req.query.studentId !== '') {
+      const requested = toObjectId(req.query.studentId, 'student');
+      if (!allowedStudentIds.some((id) => id.equals(requested))) {
+        throw new AppError(403, 'You can only view portfolios for learners in your assigned streams');
+      }
+      filter.studentId = requested;
+    } else {
+      if (allowedStudentIds.length === 0) {
+        res.json({ success: true, data: { items: [] } });
+        return;
+      }
+      filter.studentId = { $in: allowedStudentIds };
     }
   } else if (typeof req.query.studentId === 'string' && req.query.studentId !== '') {
     filter.studentId = toObjectId(req.query.studentId, 'student');

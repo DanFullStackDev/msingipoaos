@@ -276,8 +276,11 @@ export function StaffAttendanceView() {
   const role = user?.role;
   const userId = user?.id ?? '';
 
+  const isSubjectTeacher = role === 'SUBJECT_TEACHER';
   const [date, setDate] = useState(() => getTodayEAT());
-  const [session, setSession] = useState<AttendanceSession>('DAILY');
+  const [session, setSession] = useState<AttendanceSession>(() =>
+    role === 'SUBJECT_TEACHER' ? 'LESSON' : 'DAILY',
+  );
   const [gradeId, setGradeId] = useState('');
   const [streamId, setStreamId] = useState('');
   const [learningAreaId, setLearningAreaId] = useState('');
@@ -312,11 +315,13 @@ export function StaffAttendanceView() {
 
   const allowedStreams = isAdminOrDeputy
     ? streams
-    : streams.filter(
-        (s) =>
-          assignedStreamIds.has(s._id) ||
-          (role === 'CLASS_TEACHER' && myClassTeacherStreamIds.has(s._id)),
-      );
+    : role === 'CLASS_TEACHER' && session === 'DAILY'
+      ? streams.filter((s) => myClassTeacherStreamIds.has(s._id))
+      : streams.filter(
+          (s) =>
+            assignedStreamIds.has(s._id) ||
+            (role === 'CLASS_TEACHER' && myClassTeacherStreamIds.has(s._id)),
+        );
   const allowedGradeIds = new Set(allowedStreams.map((s) => s.gradeId));
   const allowedGrades = isAdminOrDeputy ? grades : grades.filter((g) => allowedGradeIds.has(g._id));
   const visibleStreams = gradeId ? allowedStreams.filter((s) => s.gradeId === gradeId) : [];
@@ -377,20 +382,22 @@ export function StaffAttendanceView() {
 
       <Card className="bg-white p-4">
         <div className="mb-4 flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setSession('DAILY');
-              setLearningAreaId('');
-            }}
-            className={`inline-flex h-10 items-center gap-2 rounded-lg border px-4 text-sm font-medium transition-colors ${
-              session === 'DAILY'
-                ? 'border-[#0F172A] bg-[#0F172A] text-white'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            <CalendarCheck2 className="size-4" /> Daily Roll Call
-          </button>
+          {!isSubjectTeacher && (
+            <button
+              type="button"
+              onClick={() => {
+                setSession('DAILY');
+                setLearningAreaId('');
+              }}
+              className={`inline-flex h-10 items-center gap-2 rounded-lg border px-4 text-sm font-medium transition-colors ${
+                session === 'DAILY'
+                  ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <CalendarCheck2 className="size-4" /> Daily Roll Call
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setSession('LESSON')}
@@ -410,6 +417,7 @@ export function StaffAttendanceView() {
             <Input
               id="att-date"
               type="date"
+              max={getTodayEAT()}
               value={date}
               onChange={(e) => setDate(e.target.value)}
               className="h-10"

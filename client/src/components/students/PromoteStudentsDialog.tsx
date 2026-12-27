@@ -70,6 +70,7 @@ function PromoteStudentsForm({
 
   const [targetGradeId, setTargetGradeId] = useState('');
   const [targetStreamId, setTargetStreamId] = useState('');
+  const [allowSkip, setAllowSkip] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [serverError, setServerError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -138,7 +139,7 @@ function PromoteStudentsForm({
       const res = await studentsApi.promote({
         action,
         ...(scope === 'SELECTED' ? { studentIds: selectedIds } : { sourceStreamId }),
-        ...(action === 'PROMOTE' ? { targetGradeId, targetStreamId } : {}),
+        ...(action === 'PROMOTE' ? { targetGradeId, targetStreamId, allowSkip } : {}),
       });
       onPromoted(res.data, res.message);
       onClose();
@@ -249,30 +250,44 @@ function PromoteStudentsForm({
         </div>
 
         {action === 'PROMOTE' && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="promo-tgt-grade">Target grade</Label>
-              <SimpleSelect
-                id="promo-tgt-grade"
-                value={targetGradeId}
-                onValueChange={handleTargetGradeChange}
-                placeholder="Select grade"
-                options={grades.map((g) => ({ value: g._id, label: g.name }))}
-              />
-              <FieldError message={errors.targetGradeId} />
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="promo-tgt-grade">Target grade</Label>
+                <SimpleSelect
+                  id="promo-tgt-grade"
+                  value={targetGradeId}
+                  onValueChange={handleTargetGradeChange}
+                  placeholder="Select grade"
+                  options={grades.map((g) => ({ value: g._id, label: g.name }))}
+                />
+                <FieldError message={errors.targetGradeId} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="promo-tgt-stream">Target stream</Label>
+                <SimpleSelect
+                  id="promo-tgt-stream"
+                  value={targetStreamId}
+                  onValueChange={setTargetStreamId}
+                  disabled={!targetGradeId}
+                  placeholder={targetGradeId ? 'Select stream' : 'Choose grade first'}
+                  options={targetStreams.map((s) => ({
+                    value: s._id,
+                    label: `${s.name} (Capacity: ${s.capacity})`,
+                  }))}
+                />
+                <FieldError message={errors.targetStreamId} />
+              </div>
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="promo-tgt-stream">Target stream</Label>
-              <SimpleSelect
-                id="promo-tgt-stream"
-                value={targetStreamId}
-                onValueChange={setTargetStreamId}
-                disabled={!targetGradeId}
-                placeholder={targetGradeId ? 'Select stream' : 'Choose grade first'}
-                options={targetStreams.map((s) => ({ value: s._id, label: s.name }))}
+            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50">
+              <input
+                type="checkbox"
+                className="size-4 accent-emerald-500"
+                checked={allowSkip}
+                onChange={(e) => setAllowSkip(e.target.checked)}
               />
-              <FieldError message={errors.targetStreamId} />
-            </div>
+              <span>Allow non-sequential grade override (skip or repeat grade)</span>
+            </label>
           </div>
         )}
 

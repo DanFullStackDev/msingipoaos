@@ -322,6 +322,7 @@ export interface Student {
   admissionDate: string;
   boardingStatus: BoardingStatus;
   medicalNotes?: string;
+  piiRestricted?: boolean;
   status: StudentStatus;
   guardians: StudentGuardian[];
   createdAt: string;
@@ -404,12 +405,21 @@ export interface UpdateStudentPayload {
   status?: StudentStatus;
 }
 
+export interface PhoneMatchCandidate {
+  _id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+}
+
 export interface PromoteStudentsPayload {
   action: 'PROMOTE' | 'GRADUATE';
   studentIds?: string[];
   sourceStreamId?: string;
   targetGradeId?: string;
   targetStreamId?: string;
+  allowSkip?: boolean;
 }
 
 export interface PromoteStudentsResult {
@@ -830,7 +840,8 @@ export interface ReportCardResponse {
     middleName?: string;
     lastName: string;
     gender: Gender;
-    dateOfBirth: string;
+    dateOfBirth?: string;
+    photoUrl?: string;
     currentGradeId: { _id: string; name: string; level: CurriculumLevel } | null;
     currentStreamId: {
       _id: string;
@@ -1055,6 +1066,7 @@ interface OverviewFinance {
   unpaidCount: number;
   partialCount: number;
   paidCount: number;
+  hasActiveTerm: boolean;
 }
 
 export type DashboardOverview =
@@ -1140,6 +1152,7 @@ export type DashboardOverview =
         currentStreamId: { _id: string; name: string } | null;
         feeBalance: number;
         feeBilled: number;
+        hasActiveTerm?: boolean;
         attendance: {
           present: number;
           absent: number;

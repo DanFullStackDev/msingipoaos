@@ -16,6 +16,8 @@ import { Stream } from '../models/Stream';
 import { Student } from '../models/Student';
 import { User } from '../models/User';
 import { AppError, asyncHandler } from '../utils/http';
+import { phoneLookupVariants } from '../utils/phone';
+import { getTeacherAssignedStreamIds } from '../utils/teacherScope';
 import { getSchoolId, toObjectId } from '../utils/tenant';
 import {
   admitStudentSchema,
@@ -24,6 +26,46 @@ import {
 } from '../validators/student.validators';
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const GENERIC_EMAIL_CONFLICT_MSG =
+  'Unable to use this email address. Please use a different email or link an existing account.';
+
+async function buildSensitiveStreamAccess(
+  req: Request,
+  schoolId: mongoose.Types.ObjectId,
+): Promise<'ALL' | Set<string>> {
+  const role = req.user!.role;
+  if (role === 'SCHOOL_ADMIN' || role === 'DEPUTY_HEAD') return 'ALL';
+  if (role === 'CLASS_TEACHER' || role === 'SUBJECT_TEACHER') {
+    const ids = await getTeacherAssignedStreamIds(schoolId, role, req.user!.userId);
+    return new Set(ids.map(String));
+  }
+  return new Set<string>();
+}
+
+function getStreamIdString(currentStreamId: unknown): string {
+  if (!currentStreamId) return '';
+  if (typeof currentStreamId === 'object' && '_id' in (currentStreamId as Record<string, unknown>)) {
+    return String((currentStreamId as { _id: unknown })._id ?? '');
+  }
+  return String(currentStreamId);
+}
+
+function projectStudentForCaller<T extends Record<string, unknown>>(
+  student: T,
+  access: 'ALL' | Set<string>,
+): { student: T & { piiRestricted?: boolean }; canSeeSensitive: boolean } {
+  const streamIdStr = getStreamIdString(student.currentStreamId);
+  const canSeeSensitive = access === 'ALL' || (Boolean(streamIdStr) && access.has(streamIdStr));
+  if (canSeeSensitive) {
+    return { student, canSeeSensitive: true };
+  }
+  const rest: Record<string, unknown> = { ...student };
+  delete rest.medicalNotes;
+  delete rest.birthCertificateNumber;
+  rest.guardians = [];
+  rest.piiRestricted = true;
+  return { student: rest as T & { piiRestricted?: boolean }, canSeeSensitive: false };
+}
 
 const populateStudent = (q: ReturnType<typeof Student.findOne>) =>
   q
@@ -38,6 +80,9 @@ function handleStudentDupError(err: unknown): never {
     if (e.keyPattern?.admissionNumber) {
       throw new AppError(409, 'A student with this admission number already exists in this school');
     }
+    if (e.keyPattern?.email) {
+      throw new AppError(409, GENERIC_EMAIL_CONFLICT_MSG);
+    }
     throw new AppError(409, 'Duplicate student record');
   }
   throw err;
@@ -50,8 +95,16 @@ export const listParents = asyncHandler(async (req: Request, res: Response) => {
   const filter: Record<string, unknown> = { schoolId, role: 'PARENT' };
 
   if (typeof req.query.search === 'string' && req.query.search.trim() !== '') {
-    const rx = new RegExp(escapeRegex(req.query.search.trim()), 'i');
-    filter.$or = [{ firstName: rx }, { lastName: rx }, { email: rx }, { phone: rx }];
+    const q = req.query.search.trim();
+    const rx = new RegExp(escapeRegex(q), 'i');
+    const variants = /\d{6,}/.test(q.replace(/[\s\-().]/g, '')) ? phoneLookupVariants(q) : [];
+    filter.$or = [
+      { firstName: rx },
+      { lastName: rx },
+      { email: rx },
+      { phone: rx },
+      ...(variants.length > 0 ? [{ phone: { $in: variants } }] : []),
+    ];
   }
 
   const parents = await User.find(filter)
@@ -100,8 +153,8 @@ export const admitStudent = asyncHandler(async (req: Request, res: Response) => 
   const streamId = toObjectId(input.currentStreamId, 'stream');
 
   const [grade, stream] = await Promise.all([
-    Grade.findOne({ _id: gradeId, schoolId }).select('_id').lean(),
-    Stream.findOne({ _id: streamId, schoolId, gradeId }).select('_id').lean(),
+    Grade.findOne({ _id: gradeId, schoolId }).select('_id name').lean(),
+    Stream.findOne({ _id: streamId, schoolId, gradeId }).select('_id name capacity').lean(),
   ]);
   if (!grade) throw new AppError(404, 'Grade not found');
   if (!stream) throw new AppError(400, 'Stream does not belong to the selected grade');
@@ -113,6 +166,18 @@ export const admitStudent = asyncHandler(async (req: Request, res: Response) => 
     let temporaryPassword: string | undefined;
 
     await session.withTransaction(async () => {
+      const activeInStream = await Student.countDocuments({
+        schoolId,
+        currentStreamId: stream._id,
+        status: 'ACTIVE',
+      }).session(session);
+      if (activeInStream + 1 > stream.capacity) {
+        throw new AppError(
+          409,
+          `Stream "${grade.name} ${stream.name}" has reached its capacity of ${stream.capacity} active learners.`,
+        );
+      }
+
       let parentId: mongoose.Types.ObjectId;
 
       if ('parentUserId' in input.guardian) {
@@ -128,23 +193,51 @@ export const admitStudent = asyncHandler(async (req: Request, res: Response) => 
         linkedExistingParent = true;
       } else {
         const g = input.guardian;
-        // Sibling linking: reuse an existing PARENT in the same school matching email OR phone.
-        const existingSameSchool = await User.findOne({
+        // 1. Safe sibling linking: match existing same-school parent by normalized email first.
+        const emailMatch = await User.findOne({
           schoolId,
           role: 'PARENT',
-          $or: [{ email: g.email }, { phone: g.phone }],
+          email: g.email,
         })
           .select('_id')
           .session(session);
 
-        if (existingSameSchool) {
-          parentId = existingSameSchool._id;
+        if (emailMatch) {
+          parentId = emailMatch._id;
           linkedExistingParent = true;
         } else {
-          // Guard against globally unique email collisions across other roles or schools.
+          // 2. If no email match, check normalized phone — do NOT silently link; ask admin to confirm.
+          const phoneMatch = await User.findOne({
+            schoolId,
+            role: 'PARENT',
+            phone: { $in: phoneLookupVariants(g.phone) },
+          })
+            .select('_id firstName lastName email phone')
+            .session(session)
+            .lean();
+
+          if (phoneMatch) {
+            throw new AppError(
+              409,
+              `A parent account in this school (${phoneMatch.firstName} ${phoneMatch.lastName}) already uses this phone number. Confirm if you want to link this learner as a sibling.`,
+              undefined,
+              {
+                code: 'PHONE_MATCH_FOUND',
+                candidateParent: {
+                  _id: String(phoneMatch._id),
+                  firstName: phoneMatch.firstName,
+                  lastName: phoneMatch.lastName,
+                  email: phoneMatch.email,
+                  phone: phoneMatch.phone ?? g.phone,
+                },
+              },
+            );
+          }
+
+          // 3. Guard against globally unique email collisions without leaking cross-tenant existence.
           const emailTaken = await User.exists({ email: g.email }).session(session);
           if (emailTaken) {
-            throw new AppError(409, 'This email is already registered to another account');
+            throw new AppError(409, GENERIC_EMAIL_CONFLICT_MSG);
           }
 
           const rawPassword = g.password ?? crypto.randomBytes(6).toString('hex');
@@ -268,7 +361,7 @@ export const listStudents = asyncHandler(async (req: Request, res: Response) => 
     ];
   }
 
-  const [students, total] = await Promise.all([
+  const [students, total, sensitiveAccess] = await Promise.all([
     Student.find(filter)
       .populate('currentGradeId', 'name order level')
       .populate('currentStreamId', 'name')
@@ -278,12 +371,17 @@ export const listStudents = asyncHandler(async (req: Request, res: Response) => 
       .limit(limit)
       .lean(),
     Student.countDocuments(filter),
+    buildSensitiveStreamAccess(req, schoolId),
   ]);
+
+  const projectedStudents = students.map(
+    (s) => projectStudentForCaller(s as unknown as Record<string, unknown>, sensitiveAccess).student,
+  );
 
   res.json({
     success: true,
     data: {
-      students,
+      students: projectedStudents,
       pagination: {
         page,
         limit,
@@ -296,22 +394,32 @@ export const listStudents = asyncHandler(async (req: Request, res: Response) => 
 
 export const getStudent = asyncHandler(async (req: Request, res: Response) => {
   const schoolId = getSchoolId(req);
-  const student = await populateStudent(Student.findOne({ _id: toObjectId(req.params.id), schoolId })).lean();
-  if (!student) throw new AppError(404, 'Student not found');
+  const [rawStudent, sensitiveAccess] = await Promise.all([
+    populateStudent(Student.findOne({ _id: toObjectId(req.params.id), schoolId })).lean(),
+    buildSensitiveStreamAccess(req, schoolId),
+  ]);
+  if (!rawStudent) throw new AppError(404, 'Student not found');
 
-  const parentIds = student.guardians
-    .map((g) => {
-      const p = g.parentUserId as { _id?: mongoose.Types.ObjectId } | mongoose.Types.ObjectId | null;
-      if (!p) return null;
-      return '_id' in p && p._id ? p._id : p;
-    })
-    .filter((id): id is mongoose.Types.ObjectId => Boolean(id));
+  const { student, canSeeSensitive } = projectStudentForCaller(
+    rawStudent as unknown as Record<string, unknown>,
+    sensitiveAccess,
+  );
+
+  const parentIds = canSeeSensitive
+    ? rawStudent.guardians
+        .map((g) => {
+          const p = g.parentUserId as { _id?: mongoose.Types.ObjectId } | mongoose.Types.ObjectId | null;
+          if (!p) return null;
+          return '_id' in p && p._id ? p._id : p;
+        })
+        .filter((id): id is mongoose.Types.ObjectId => Boolean(id))
+    : [];
 
   const siblings =
-    parentIds.length > 0
+    canSeeSensitive && parentIds.length > 0
       ? await Student.find({
           schoolId,
-          _id: { $ne: student._id },
+          _id: { $ne: rawStudent._id },
           'guardians.parentUserId': { $in: parentIds },
         })
           .select('admissionNumber firstName middleName lastName status currentGradeId currentStreamId')
@@ -330,15 +438,33 @@ export const updateStudent = asyncHandler(async (req: Request, res: Response) =>
   const doc = await Student.findOne({ _id: toObjectId(req.params.id), schoolId });
   if (!doc) throw new AppError(404, 'Student not found');
 
-  if (input.currentGradeId !== undefined || input.currentStreamId !== undefined) {
-    const nextGradeId = input.currentGradeId ? toObjectId(input.currentGradeId, 'grade') : doc.currentGradeId;
-    const nextStreamId = input.currentStreamId ? toObjectId(input.currentStreamId, 'stream') : doc.currentStreamId;
+  const nextGradeId = input.currentGradeId ? toObjectId(input.currentGradeId, 'grade') : doc.currentGradeId;
+  const nextStreamId = input.currentStreamId ? toObjectId(input.currentStreamId, 'stream') : doc.currentStreamId;
+  const nextStatus = input.status ?? doc.status;
+  const changingStream = !nextStreamId.equals(doc.currentStreamId);
+  const becomingActive = doc.status !== 'ACTIVE' && nextStatus === 'ACTIVE';
+
+  if (input.currentGradeId !== undefined || input.currentStreamId !== undefined || becomingActive) {
     const [grade, stream] = await Promise.all([
-      Grade.exists({ _id: nextGradeId, schoolId }),
-      Stream.exists({ _id: nextStreamId, schoolId, gradeId: nextGradeId }),
+      Grade.findOne({ _id: nextGradeId, schoolId }).select('_id name').lean(),
+      Stream.findOne({ _id: nextStreamId, schoolId, gradeId: nextGradeId }).select('_id name capacity').lean(),
     ]);
     if (!grade) throw new AppError(404, 'Grade not found');
     if (!stream) throw new AppError(400, 'Stream does not belong to the selected grade');
+    if (nextStatus === 'ACTIVE' && (changingStream || becomingActive)) {
+      const activeCount = await Student.countDocuments({
+        schoolId,
+        currentStreamId: nextStreamId,
+        status: 'ACTIVE',
+        _id: { $ne: doc._id },
+      });
+      if (activeCount + 1 > stream.capacity) {
+        throw new AppError(
+          409,
+          `Stream "${grade.name} ${stream.name}" has reached its capacity of ${stream.capacity} active learners.`,
+        );
+      }
+    }
     doc.currentGradeId = nextGradeId;
     doc.currentStreamId = nextStreamId;
   }
@@ -370,13 +496,51 @@ export const promoteStudents = asyncHandler(async (req: Request, res: Response) 
 
   const filter: Record<string, unknown> = { schoolId, status: 'ACTIVE' };
   if (input.studentIds && input.studentIds.length > 0) {
-    filter._id = { $in: input.studentIds.map((id) => toObjectId(id, 'student')) };
+    const uniqueIds = [...new Set(input.studentIds)].map((id) => toObjectId(id, 'student'));
+    filter._id = { $in: uniqueIds };
   } else if (input.sourceStreamId) {
     filter.currentStreamId = toObjectId(input.sourceStreamId, 'source stream');
   }
 
+  const matchedStudents = await Student.find(filter)
+    .select('_id currentGradeId currentStreamId')
+    .lean();
+
+  if (matchedStudents.length === 0) {
+    throw new AppError(400, 'No active learners matched the selection');
+  }
+
+  const sourceGradeIds = [...new Set(matchedStudents.map((s) => String(s.currentGradeId)))];
+  if (sourceGradeIds.length > 1) {
+    throw new AppError(400, 'All selected learners must belong to the same source grade');
+  }
+
+  const sourceGrade = await Grade.findOne({
+    _id: new mongoose.Types.ObjectId(sourceGradeIds[0]),
+    schoolId,
+  })
+    .select('_id name order')
+    .lean();
+  if (!sourceGrade) throw new AppError(404, 'Source grade not found');
+
+  const matchedIds = matchedStudents.map((s) => s._id);
+
   if (input.action === 'GRADUATE') {
-    const result = await Student.updateMany(filter, { $set: { status: 'GRADUATED' } });
+    const highestGrade = await Grade.findOne({ schoolId })
+      .sort({ order: -1 })
+      .select('_id name order')
+      .lean();
+    if (!highestGrade || sourceGrade.order < highestGrade.order) {
+      throw new AppError(
+        400,
+        `Graduation is only allowed from the school’s highest grade (${highestGrade?.name ?? 'final grade'}). Learners in ${sourceGrade.name} must be promoted instead.`,
+      );
+    }
+
+    const result = await Student.updateMany(
+      { schoolId, status: 'ACTIVE', _id: { $in: matchedIds } },
+      { $set: { status: 'GRADUATED' } },
+    );
     res.json({
       success: true,
       message: `${result.modifiedCount} learner${result.modifiedCount === 1 ? '' : 's'} marked as graduated`,
@@ -397,23 +561,59 @@ export const promoteStudents = asyncHandler(async (req: Request, res: Response) 
   }
 
   const [targetGrade, targetStream] = await Promise.all([
-    Grade.findOne({ _id: targetGradeId, schoolId }).select('_id name').lean(),
-    Stream.findOne({ _id: targetStreamId, schoolId, gradeId: targetGradeId }).select('_id name').lean(),
+    Grade.findOne({ _id: targetGradeId, schoolId }).select('_id name order').lean(),
+    Stream.findOne({ _id: targetStreamId, schoolId, gradeId: targetGradeId }).select('_id name capacity').lean(),
   ]);
   if (!targetGrade) throw new AppError(404, 'Target grade not found');
   if (!targetStream) throw new AppError(400, 'Target stream does not belong to the target grade');
 
-  const result = await Student.updateMany(filter, {
-    $set: { currentGradeId: targetGrade._id, currentStreamId: targetStream._id },
-  });
+  if (targetGrade.order !== sourceGrade.order + 1 && !input.allowSkip) {
+    throw new AppError(
+      400,
+      `Cannot promote from ${sourceGrade.name} directly to ${targetGrade.name}. Target grade must be the immediate next grade unless the grade-skip override is enabled.`,
+    );
+  }
 
-  res.json({
-    success: true,
-    message: `${result.modifiedCount} learner${result.modifiedCount === 1 ? '' : 's'} promoted to ${targetGrade.name} ${targetStream.name}`,
-    data: {
-      matchedCount: result.matchedCount,
-      modifiedCount: result.modifiedCount,
-      action: input.action,
-    },
-  });
+  const session = await mongoose.startSession();
+  try {
+    let matchedCount = 0;
+    let modifiedCount = 0;
+
+    await session.withTransaction(async () => {
+      const existingInTarget = await Student.countDocuments({
+        schoolId,
+        currentStreamId: targetStream._id,
+        status: 'ACTIVE',
+        _id: { $nin: matchedIds },
+      }).session(session);
+
+      if (existingInTarget + matchedIds.length > targetStream.capacity) {
+        const available = Math.max(0, targetStream.capacity - existingInTarget);
+        throw new AppError(
+          409,
+          `Target stream "${targetGrade.name} ${targetStream.name}" exceeds capacity (${existingInTarget}/${targetStream.capacity} occupied; ${available} slot${available === 1 ? '' : 's'} available for ${matchedIds.length} learner${matchedIds.length === 1 ? '' : 's'}).`,
+        );
+      }
+
+      const result = await Student.updateMany(
+        { schoolId, status: 'ACTIVE', _id: { $in: matchedIds } },
+        { $set: { currentGradeId: targetGrade._id, currentStreamId: targetStream._id } },
+        { session },
+      );
+      matchedCount = result.matchedCount;
+      modifiedCount = result.modifiedCount;
+    });
+
+    res.json({
+      success: true,
+      message: `${modifiedCount} learner${modifiedCount === 1 ? '' : 's'} promoted to ${targetGrade.name} ${targetStream.name}`,
+      data: {
+        matchedCount,
+        modifiedCount,
+        action: input.action,
+      },
+    });
+  } finally {
+    await session.endSession();
+  }
 });

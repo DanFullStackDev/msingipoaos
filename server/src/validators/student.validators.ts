@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BOARDING_STATUSES, GENDERS, GUARDIAN_RELATIONSHIPS, STUDENT_STATUSES } from '../constants';
+import { isValidPhone, normalizeKenyanPhone } from '../utils/phone';
 
 const trimmed = (label: string, max = 80) =>
   z.string({ error: `${label} is required` }).trim().min(1, `${label} is required`).max(max, `${label} is too long`);
@@ -35,7 +36,9 @@ const newGuardianSchema = z.object({
   firstName: trimmed('Guardian first name', 60),
   lastName: trimmed('Guardian last name', 60),
   email: z.string({ error: 'Guardian email is required' }).trim().toLowerCase().email('Enter a valid guardian email'),
-  phone: trimmed('Guardian phone', 30),
+  phone: trimmed('Guardian phone', 30)
+    .refine((v) => isValidPhone(v), 'Enter a valid Kenyan or international phone number (e.g. 0712345678)')
+    .transform((v) => normalizeKenyanPhone(v)),
   password: z
     .string()
     .min(8, 'Password must be at least 8 characters')
@@ -90,6 +93,7 @@ export const promoteStudentsSchema = z
     sourceStreamId: objectIdString('source stream').optional(),
     targetGradeId: objectIdString('target grade').optional(),
     targetStreamId: objectIdString('target stream').optional(),
+    allowSkip: z.boolean().optional().default(false),
   })
   .superRefine((v, ctx) => {
     if (!v.studentIds && !v.sourceStreamId) {

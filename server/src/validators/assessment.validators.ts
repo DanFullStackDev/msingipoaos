@@ -51,7 +51,12 @@ export const bulkUpsertAssessmentsSchema = z.object({
       }),
     )
     .min(1, 'Provide at least one assessment entry')
-    .max(200, 'Too many entries in one request'),
+    .max(200, 'Too many entries in one request')
+    .transform((entries) => {
+      const deduped = new Map<string, (typeof entries)[number]>();
+      for (const e of entries) deduped.set(e.studentId, e);
+      return [...deduped.values()];
+    }),
 });
 
 export const updateReportRemarksSchema = z.object({

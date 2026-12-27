@@ -5,6 +5,7 @@ export class AppError extends Error {
     public statusCode: number,
     message: string,
     public details?: unknown,
+    public extras?: Record<string, unknown>,
   ) {
     super(message);
     this.name = 'AppError';

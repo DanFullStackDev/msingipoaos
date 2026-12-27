@@ -15,12 +15,15 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ErrorAlert, FieldError, SimpleSelect } from '@/components/academics/shared';
 import { getErrorMessage, staffApi } from '@/lib/api';
+import { useAuthStore } from '@/store/authStore';
 import {
   CREATABLE_STAFF_ROLES,
   ROLE_LABELS,
   type CreatableStaffRole,
   type StaffMember,
 } from '@/types';
+
+const DEPUTY_ALLOWED_ROLES: CreatableStaffRole[] = ['CLASS_TEACHER', 'SUBJECT_TEACHER'];
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -53,6 +56,9 @@ function StaffForm({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const currentUserRole = useAuthStore((s) => s.user?.role);
+  const availableRoles =
+    currentUserRole === 'DEPUTY_HEAD' ? DEPUTY_ALLOWED_ROLES : CREATABLE_STAFF_ROLES;
   const isEditingAdmin = staff?.role === 'SCHOOL_ADMIN';
 
   const [firstName, setFirstName] = useState(staff?.firstName ?? '');
@@ -129,7 +135,9 @@ function StaffForm({
         <DialogDescription>
           {staff
             ? 'Update profile details, role, or reset their password.'
-            : 'Create an account for a Deputy Head, Bursar, Class Teacher, or Subject Teacher.'}
+            : currentUserRole === 'DEPUTY_HEAD'
+              ? 'Create an account for a Class Teacher or Subject Teacher.'
+              : 'Create an account for a Deputy Head, Bursar, Class Teacher, or Subject Teacher.'}
         </DialogDescription>
       </DialogHeader>
 
@@ -194,7 +202,7 @@ function StaffForm({
               id="staff-role"
               value={role}
               onValueChange={setRole}
-              options={CREATABLE_STAFF_ROLES.map((r) => ({ value: r, label: ROLE_LABELS[r] }))}
+              options={availableRoles.map((r) => ({ value: r, label: ROLE_LABELS[r] }))}
             />
             <FieldError message={errors.role} />
           </div>

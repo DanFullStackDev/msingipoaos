@@ -144,8 +144,10 @@ export function StaffDirectoryTab() {
               {list.map((member) => {
                 const isSelf = currentUser?.id === member._id;
                 const isAdmin = member.role === 'SCHOOL_ADMIN';
-                const canToggle = !isSelf && !isAdmin;
-                const canEdit = !isAdmin || currentUser?.role === 'SCHOOL_ADMIN';
+                const isTeacher = member.role === 'CLASS_TEACHER' || member.role === 'SUBJECT_TEACHER';
+                const isDeputy = currentUser?.role === 'DEPUTY_HEAD';
+                const canToggle = isDeputy ? isTeacher : !isSelf && !isAdmin;
+                const canEdit = isDeputy ? isTeacher : !isAdmin || currentUser?.role === 'SCHOOL_ADMIN';
                 const isToggling = togglingId === member._id;
 
                 return (

@@ -249,7 +249,11 @@ function AdminOverview({
               <p className="mt-1 text-xl font-bold text-emerald-700">
                 {formatKes(finance.totalCollected)}
               </p>
-              <p className="text-xs text-red-600">Arrears: {formatKes(finance.totalBalance)}</p>
+              {finance.hasActiveTerm ? (
+                <p className="text-xs text-red-600">Arrears: {formatKes(finance.totalBalance)}</p>
+              ) : (
+                <p className="text-xs text-amber-700">No active term set</p>
+              )}
             </div>
             <span className="flex size-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
               <Wallet className="size-5" />
@@ -330,6 +334,7 @@ function BursarOverview({ data }: { data: Extract<DashboardOverview, { role: 'BU
           <CardContent className="pt-5">
             <p className="text-xs font-medium text-slate-500 uppercase">Total Billed</p>
             <p className="mt-1 text-2xl font-bold text-slate-900">{formatKes(finance.totalBilled)}</p>
+            {!finance.hasActiveTerm && <p className="text-xs text-amber-700">No active term set</p>}
           </CardContent>
         </Card>
         <Card className="bg-white">
@@ -338,7 +343,9 @@ function BursarOverview({ data }: { data: Extract<DashboardOverview, { role: 'BU
             <p className="mt-1 text-2xl font-bold text-emerald-700">
               {formatKes(finance.totalCollected)}
             </p>
-            <p className="text-xs text-slate-500">{finance.collectionRate}% collection rate</p>
+            <p className="text-xs text-slate-500">
+              {finance.hasActiveTerm ? `${finance.collectionRate}% collection rate` : 'No active term set'}
+            </p>
           </CardContent>
         </Card>
         <Card className="bg-white">
@@ -529,6 +536,9 @@ function ParentOverview({ data }: { data: Extract<DashboardOverview, { role: 'PA
                     <p className={`font-bold ${child.feeBalance > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                       {formatKes(child.feeBalance)}
                     </p>
+                    {child.hasActiveTerm === false && (
+                      <p className="text-[11px] text-amber-700">No active term set</p>
+                    )}
                   </div>
                   <div className="rounded-lg border border-slate-100 bg-slate-50 p-3">
                     <p className="text-xs text-slate-500">Attendance Rate</p>

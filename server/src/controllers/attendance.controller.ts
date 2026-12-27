@@ -18,6 +18,7 @@ import { getSchoolId, toObjectId } from '../utils/tenant';
 import {
   bulkUpsertAttendanceSchema,
   DATE_REGEX,
+  isRealCalendarDate,
 } from '../validators/attendance.validators';
 
 /** Kenya Standard Time (UTC+3) calendar date as YYYY-MM-DD. */
@@ -25,33 +26,49 @@ export function todayIsoEAT(): string {
   return new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10);
 }
 
+function toIsoDateEAT(d: Date): string {
+  return new Date(d.getTime() + 3 * 3_600_000).toISOString().slice(0, 10);
+}
+
 function daysAgoIsoEAT(days: number): string {
   return new Date(Date.now() + 3 * 3_600_000 - days * 86_400_000).toISOString().slice(0, 10);
 }
 
-async function resolveActiveYearAndTerm(
-  schoolId: Types.ObjectId,
-  yearId?: string,
-  termOverride?: string,
-) {
-  const query = yearId
-    ? { _id: toObjectId(yearId, 'academic year'), schoolId }
-    : { schoolId, isCurrent: true };
-  const year = await AcademicYear.findOne(query).select('_id name terms').lean();
-  if (!year) {
-    throw new AppError(
-      400,
-      yearId
-        ? 'Academic year not found'
-        : 'Activate an academic year in Academics before recording attendance',
-    );
+function assertValidAttendanceDate(dateStr: string) {
+  if (!isRealCalendarDate(dateStr)) {
+    throw new AppError(400, `Invalid calendar date "${dateStr}". Use a real YYYY-MM-DD date.`);
   }
-  const activeTerm = year.terms.find((t) => t.isCurrent)?.name ?? 'Term 1';
-  const termName: TermName =
-    termOverride && TERM_NAMES.includes(termOverride as TermName)
-      ? (termOverride as TermName)
-      : activeTerm;
-  return { year: { _id: year._id, name: year.name }, termName };
+  const today = todayIsoEAT();
+  if (dateStr > today) {
+    throw new AppError(400, `Attendance date (${dateStr}) cannot be in the future (today is ${today}).`);
+  }
+}
+
+async function resolveYearAndTermForDate(schoolId: Types.ObjectId, dateStr: string) {
+  const years = await AcademicYear.find({ schoolId, status: 'ACTIVE' })
+    .select('_id name isCurrent terms')
+    .sort({ isCurrent: -1, name: -1 })
+    .lean();
+
+  if (years.length === 0) {
+    throw new AppError(400, 'Create an academic year with term dates in Academics before recording attendance');
+  }
+
+  for (const year of years) {
+    const matchedTerm = year.terms.find((t) => {
+      const start = toIsoDateEAT(new Date(t.startDate));
+      const end = toIsoDateEAT(new Date(t.endDate));
+      return start <= dateStr && dateStr <= end;
+    });
+    if (matchedTerm) {
+      return { year: { _id: year._id, name: year.name }, termName: matchedTerm.name };
+    }
+  }
+
+  throw new AppError(
+    400,
+    `Attendance date ${dateStr} falls outside all configured term dates. Update your Academic Year term dates or select a date within a configured term.`,
+  );
 }
 
 async function assertAttendanceScope(
@@ -69,15 +86,30 @@ async function assertAttendanceScope(
 
   const teacherId = toObjectId(req.user!.userId, 'user');
 
+  // Strict DAILY scope: only the stream's assigned Class Teacher (plus Admin/Deputy) may mark daily roll call.
+  if (ctx.session === 'DAILY') {
+    if (role === 'CLASS_TEACHER') {
+      const isClassTeacher = await Stream.exists({
+        _id: ctx.streamId,
+        schoolId: ctx.schoolId,
+        classTeacherId: teacherId,
+      });
+      if (isClassTeacher) return;
+    }
+    throw new AppError(
+      403,
+      'Daily roll call can only be marked by the stream’s assigned Class Teacher, Deputy Head, or School Admin',
+    );
+  }
+
+  // LESSON scope: SUBJECT_TEACHER requires TeacherAssignment; CLASS_TEACHER allowed as classTeacher or via assignment.
   const assignmentFilter: Record<string, unknown> = {
     schoolId: ctx.schoolId,
     academicYearId: ctx.academicYearId,
     streamId: ctx.streamId,
     teacherId,
+    ...(ctx.learningAreaId ? { learningAreaId: ctx.learningAreaId } : {}),
   };
-  if (ctx.session === 'LESSON' && ctx.learningAreaId) {
-    assignmentFilter.learningAreaId = ctx.learningAreaId;
-  }
 
   if (role === 'CLASS_TEACHER') {
     const [isClassTeacher, isAssigned] = await Promise.all([
@@ -85,7 +117,7 @@ async function assertAttendanceScope(
       TeacherAssignment.exists(assignmentFilter),
     ]);
     if (isClassTeacher || isAssigned) return;
-    throw new AppError(403, 'You are not assigned to mark attendance for this stream');
+    throw new AppError(403, 'You are not assigned to mark lesson attendance for this stream');
   }
 
   if (role === 'SUBJECT_TEACHER') {
@@ -93,9 +125,7 @@ async function assertAttendanceScope(
     if (isAssigned) return;
     throw new AppError(
       403,
-      ctx.session === 'LESSON'
-        ? 'You are not assigned to teach this learning area in the selected stream'
-        : 'You are not assigned to this stream',
+      'You are not assigned to teach this learning area in the selected stream',
     );
   }
 
@@ -110,7 +140,7 @@ export const getAttendanceSheet = asyncHandler(async (req: Request, res: Respons
   const laRaw = typeof req.query.learningAreaId === 'string' ? req.query.learningAreaId : '';
 
   if (!streamIdRaw) throw new AppError(400, 'streamId is required');
-  if (!DATE_REGEX.test(dateRaw)) throw new AppError(400, 'date must be YYYY-MM-DD');
+  assertValidAttendanceDate(dateRaw);
   if (!ATTENDANCE_SESSIONS.includes(sessionRaw as AttendanceSession)) {
     throw new AppError(400, 'session must be DAILY or LESSON');
   }
@@ -124,7 +154,7 @@ export const getAttendanceSheet = asyncHandler(async (req: Request, res: Respons
   const learningAreaId = session === 'LESSON' ? toObjectId(laRaw, 'learning area') : null;
 
   const [{ year, termName }, stream, learningArea] = await Promise.all([
-    resolveActiveYearAndTerm(schoolId),
+    resolveYearAndTermForDate(schoolId, dateRaw),
     Stream.findOne({ _id: streamId, schoolId }).populate('gradeId', 'name level order').lean(),
     learningAreaId
       ? LearningArea.findOne({ _id: learningAreaId, schoolId }).select('_id name code level').lean()
@@ -188,6 +218,8 @@ export const bulkUpsertAttendance = asyncHandler(async (req: Request, res: Respo
   const schoolId = getSchoolId(req);
   const input = req.body as z.infer<typeof bulkUpsertAttendanceSchema>;
 
+  assertValidAttendanceDate(input.date);
+
   const streamId = toObjectId(input.streamId, 'stream');
   const learningAreaId =
     input.session === 'LESSON' && input.learningAreaId
@@ -196,7 +228,7 @@ export const bulkUpsertAttendance = asyncHandler(async (req: Request, res: Respo
   const markedBy = toObjectId(req.user!.userId, 'user');
 
   const [{ year, termName }, stream, learningArea] = await Promise.all([
-    resolveActiveYearAndTerm(schoolId, input.academicYearId, input.termName),
+    resolveYearAndTermForDate(schoolId, input.date),
     Stream.findOne({ _id: streamId, schoolId }).populate('gradeId', 'name level').lean(),
     learningAreaId
       ? LearningArea.findOne({ _id: learningAreaId, schoolId }).select('_id name level').lean()
@@ -280,14 +312,20 @@ export const bulkUpsertAttendance = asyncHandler(async (req: Request, res: Respo
 export const getAttendanceSummary = asyncHandler(async (req: Request, res: Response) => {
   const schoolId = getSchoolId(req);
 
-  const from =
-    typeof req.query.from === 'string' && DATE_REGEX.test(req.query.from)
-      ? req.query.from
-      : daysAgoIsoEAT(30);
-  const to =
-    typeof req.query.to === 'string' && DATE_REGEX.test(req.query.to)
-      ? req.query.to
-      : todayIsoEAT();
+  let from = daysAgoIsoEAT(30);
+  if (typeof req.query.from === 'string' && req.query.from !== '') {
+    if (!DATE_REGEX.test(req.query.from) || !isRealCalendarDate(req.query.from)) {
+      throw new AppError(400, 'Invalid "from" calendar date. Use YYYY-MM-DD.');
+    }
+    from = req.query.from;
+  }
+  let to = todayIsoEAT();
+  if (typeof req.query.to === 'string' && req.query.to !== '') {
+    if (!DATE_REGEX.test(req.query.to) || !isRealCalendarDate(req.query.to)) {
+      throw new AppError(400, 'Invalid "to" calendar date. Use YYYY-MM-DD.');
+    }
+    to = req.query.to;
+  }
 
   // PARENT view: attendance summary & log strictly for their linked children.
   if (req.user!.role === 'PARENT') {

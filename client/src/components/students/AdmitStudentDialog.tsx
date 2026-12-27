@@ -1,7 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import { Check, Loader2, Search, UserCheck, UserPlus } from 'lucide-react';
+import axios from 'axios';
+import { AlertTriangle, Check, Loader2, Search, UserCheck, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -29,6 +30,7 @@ import {
   type Grade,
   type GuardianRelationship,
   type ParentOption,
+  type PhoneMatchCandidate,
   type Stream,
 } from '@/types';
 
@@ -107,6 +109,7 @@ function AdmitStudentForm({
 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [serverError, setServerError] = useState<string | null>(null);
+  const [phoneMatchCandidate, setPhoneMatchCandidate] = useState<PhoneMatchCandidate | null>(null);
   const [saving, setSaving] = useState(false);
 
   const filteredStreams = gradeId ? streams.filter((s) => s.gradeId === gradeId) : [];
@@ -146,9 +149,70 @@ function AdmitStudentForm({
     }
   }
 
+  async function submitAdmission(overrideParentUserId?: string) {
+    setServerError(null);
+    setPhoneMatchCandidate(null);
+    setSaving(true);
+    try {
+      const guardianPayload = overrideParentUserId
+        ? {
+            mode: 'EXISTING' as const,
+            parentUserId: overrideParentUserId,
+            relationship: relationship as GuardianRelationship,
+          }
+        : guardianMode === 'EXISTING'
+          ? {
+              mode: 'EXISTING' as const,
+              parentUserId: selectedParentId,
+              relationship: relationship as GuardianRelationship,
+            }
+          : {
+              mode: 'NEW' as const,
+              firstName: gFirstName.trim(),
+              lastName: gLastName.trim(),
+              email: gEmail.trim().toLowerCase(),
+              phone: gPhone.trim(),
+              password: gPassword || undefined,
+              relationship: relationship as GuardianRelationship,
+            };
+
+      const res = await studentsApi.admit({
+        admissionNumber: admissionNumber.trim().toUpperCase(),
+        upi: upi.trim() ? upi.trim().toUpperCase() : undefined,
+        birthCertificateNumber: birthCertificateNumber.trim() || undefined,
+        firstName: firstName.trim(),
+        middleName: middleName.trim() || undefined,
+        lastName: lastName.trim(),
+        gender: gender as Gender,
+        dateOfBirth,
+        currentGradeId: gradeId,
+        currentStreamId: streamId,
+        boardingStatus: boardingStatus as BoardingStatus,
+        medicalNotes: medicalNotes.trim() || undefined,
+        guardian: guardianPayload,
+      });
+      onAdmitted(res.data, res.message);
+      onClose();
+    } catch (err) {
+      if (axios.isAxiosError(err) && err.response?.status === 409) {
+        const body = err.response.data as
+          | { code?: string; candidateParent?: PhoneMatchCandidate; message?: string }
+          | undefined;
+        if (body?.code === 'PHONE_MATCH_FOUND' && body.candidateParent) {
+          setPhoneMatchCandidate(body.candidateParent);
+          setSaving(false);
+          return;
+        }
+      }
+      setServerError(getErrorMessage(err));
+      setSaving(false);
+    }
+  }
+
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setServerError(null);
+    setPhoneMatchCandidate(null);
 
     const next: Record<string, string> = {};
     if (!admissionNumber.trim()) next.admissionNumber = 'Admission number is required';
@@ -175,44 +239,7 @@ function AdmitStudentForm({
     setErrors(next);
     if (Object.keys(next).length) return;
 
-    setSaving(true);
-    try {
-      const res = await studentsApi.admit({
-        admissionNumber: admissionNumber.trim().toUpperCase(),
-        upi: upi.trim() ? upi.trim().toUpperCase() : undefined,
-        birthCertificateNumber: birthCertificateNumber.trim() || undefined,
-        firstName: firstName.trim(),
-        middleName: middleName.trim() || undefined,
-        lastName: lastName.trim(),
-        gender: gender as Gender,
-        dateOfBirth,
-        currentGradeId: gradeId,
-        currentStreamId: streamId,
-        boardingStatus: boardingStatus as BoardingStatus,
-        medicalNotes: medicalNotes.trim() || undefined,
-        guardian:
-          guardianMode === 'EXISTING'
-            ? {
-                mode: 'EXISTING',
-                parentUserId: selectedParentId,
-                relationship: relationship as GuardianRelationship,
-              }
-            : {
-                mode: 'NEW',
-                firstName: gFirstName.trim(),
-                lastName: gLastName.trim(),
-                email: gEmail.trim().toLowerCase(),
-                phone: gPhone.trim(),
-                password: gPassword || undefined,
-                relationship: relationship as GuardianRelationship,
-              },
-      });
-      onAdmitted(res.data, res.message);
-      onClose();
-    } catch (err) {
-      setServerError(getErrorMessage(err));
-      setSaving(false);
-    }
+    await submitAdmission();
   }
 
   return (
@@ -226,6 +253,48 @@ function AdmitStudentForm({
 
       <form onSubmit={onSubmit} className="space-y-6" noValidate>
         <ErrorAlert message={serverError} />
+
+        {phoneMatchCandidate && (
+          <div
+            role="alert"
+            className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600" />
+              <div className="space-y-1">
+                <p className="font-semibold">Existing parent with matching phone found</p>
+                <p className="text-xs text-amber-900">
+                  <strong>
+                    {phoneMatchCandidate.firstName} {phoneMatchCandidate.lastName}
+                  </strong>{' '}
+                  ({phoneMatchCandidate.email} · {phoneMatchCandidate.phone}) already uses this phone number in your school.
+                  To protect family records, sibling linking by phone requires your confirmation.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 pl-7">
+              <Button
+                type="button"
+                size="sm"
+                className="bg-emerald-600 text-white hover:bg-emerald-700"
+                disabled={saving}
+                onClick={() => void submitAdmission(phoneMatchCandidate._id)}
+              >
+                {saving && <Loader2 className="size-3.5 animate-spin" />}
+                Confirm &amp; Link to {phoneMatchCandidate.firstName} {phoneMatchCandidate.lastName}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={saving}
+                onClick={() => setPhoneMatchCandidate(null)}
+              >
+                Change Phone Number
+              </Button>
+            </div>
+          </div>
+        )}
 
         {/* Section 1 — Learner & NEMIS Details */}
         <fieldset className="space-y-3.5 rounded-lg border border-slate-200 p-4">
@@ -415,8 +484,8 @@ function AdmitStudentForm({
           {guardianMode === 'NEW' ? (
             <div className="space-y-3">
               <p className="text-xs text-slate-500">
-                If a parent in this school already shares this email or phone, the learner will be linked
-                to their existing account automatically (sibling linking).
+                Matching an existing parent by email links automatically. If only the phone number matches,
+                you will be asked to confirm before linking.
               </p>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">

@@ -42,22 +42,56 @@ export const seedCbe = asyncHandler(async (req: Request, res: Response) => {
     { ordered: false },
   );
 
-  // ---- Learning areas
-  const laOps = CURRICULUM_LEVELS.filter((l) => levels.has(l)).flatMap((level) =>
-    LEARNING_AREA_CATALOG[level].map((la) => ({
+  // ---- Learning areas (idempotent by BOTH code and name per level)
+  const levelList = CURRICULUM_LEVELS.filter((l) => levels.has(l));
+  const catalogEntries = levelList.flatMap((level) =>
+    LEARNING_AREA_CATALOG[level].map((la) => ({ level, code: la.code, name: la.name })),
+  );
+
+  const existingLas = await LearningArea.find({
+    schoolId,
+    level: { $in: levelList },
+  })
+    .select('level code name')
+    .lean();
+
+  const existingCodes = new Set(existingLas.map((x) => `${x.level}::${x.code.trim().toUpperCase()}`));
+  const existingNames = new Set(existingLas.map((x) => `${x.level}::${x.name.trim().toLowerCase()}`));
+
+  const missingEntries = catalogEntries.filter(
+    (la) =>
+      !existingCodes.has(`${la.level}::${la.code.trim().toUpperCase()}`) &&
+      !existingNames.has(`${la.level}::${la.name.trim().toLowerCase()}`),
+  );
+
+  let laCreated = 0;
+  if (missingEntries.length > 0) {
+    const laOps = missingEntries.map((la) => ({
       updateOne: {
-        filter: { schoolId, level, code: la.code },
-        update: {
-          $setOnInsert: { schoolId, level, code: la.code, name: la.name, isCore: true, strands: [] },
+        filter: {
+          schoolId,
+          level: la.level,
+          $or: [{ code: la.code }, { name: la.name }],
         },
+        update: {
+          $setOnInsert: {
+            schoolId,
+            level: la.level,
+            code: la.code,
+            name: la.name,
+            isCore: true,
+            strands: [],
+          },
+        },
+        collation: { locale: 'en', strength: 2 },
         upsert: true,
       },
-    })),
-  );
-  const laResult = await LearningArea.bulkWrite(laOps, { ordered: false });
+    }));
+    const laResult = await LearningArea.bulkWrite(laOps, { ordered: false });
+    laCreated = laResult.upsertedCount;
+  }
 
   const gradesCreated = gradeResult.upsertedCount;
-  const laCreated = laResult.upsertedCount;
 
   res.status(gradesCreated + laCreated > 0 ? 201 : 200).json({
     success: true,
@@ -67,7 +101,7 @@ export const seedCbe = asyncHandler(async (req: Request, res: Response) => {
         : 'CBE curriculum was already set up — nothing to add',
     data: {
       grades: { created: gradesCreated, alreadyExisted: gradeDefs.length - gradesCreated },
-      learningAreas: { created: laCreated, alreadyExisted: laOps.length - laCreated },
+      learningAreas: { created: laCreated, alreadyExisted: catalogEntries.length - laCreated },
     },
   });
 });

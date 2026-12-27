@@ -162,7 +162,11 @@ function StudentProfileContent() {
               <DetailItem label="Gender" value={GENDER_LABELS[student.gender]} />
               <DetailItem
                 label="Birth Certificate No"
-                value={student.birthCertificateNumber || 'Not provided'}
+                value={
+                  student.piiRestricted
+                    ? 'Restricted to administration & assigned teachers'
+                    : student.birthCertificateNumber || 'Not provided'
+                }
               />
               <DetailItem label="Admission Date" value={formatDate(student.admissionDate)} />
               <DetailItem label="Boarding Status" value={BOARDING_LABELS[student.boardingStatus]} />
@@ -185,7 +189,11 @@ function StudentProfileContent() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            {student.medicalNotes ? (
+            {student.piiRestricted ? (
+              <p className="text-sm text-slate-500">
+                Restricted to administration and assigned stream teachers.
+              </p>
+            ) : student.medicalNotes ? (
               <p className="whitespace-pre-line text-sm text-amber-950">{student.medicalNotes}</p>
             ) : (
               <p className="text-sm text-slate-500">No allergies or medical conditions recorded.</p>
@@ -204,7 +212,11 @@ function StudentProfileContent() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            {student.guardians.length === 0 ? (
+            {student.piiRestricted ? (
+              <p className="text-sm text-slate-500">
+                Guardian contact details are restricted to administration and assigned stream teachers.
+              </p>
+            ) : student.guardians.length === 0 ? (
               <p className="text-sm text-slate-500">No guardians linked yet.</p>
             ) : (
               <ul className="space-y-3">

@@ -24,11 +24,24 @@ async function getFinanceSummary(
   termName?: string,
   studentIds?: Types.ObjectId[],
 ) {
+  if (!academicYearId || !termName) {
+    return {
+      totalBilled: 0,
+      totalCollected: 0,
+      totalBalance: 0,
+      collectionRate: 0,
+      unpaidCount: 0,
+      partialCount: 0,
+      paidCount: 0,
+      hasActiveTerm: false,
+    };
+  }
+
   const match: Record<string, unknown> = {
     schoolId,
+    academicYearId,
+    termName,
     status: { $ne: 'VOID' },
-    ...(academicYearId ? { academicYearId } : {}),
-    ...(termName ? { termName } : {}),
     ...(studentIds ? { studentId: { $in: studentIds } } : {}),
   };
 
@@ -75,6 +88,7 @@ async function getFinanceSummary(
     unpaidCount: raw.unpaidCount,
     partialCount: raw.partialCount,
     paidCount: raw.paidCount,
+    hasActiveTerm: true,
   };
 }
 
@@ -349,6 +363,7 @@ export const getDashboardOverview = asyncHandler(async (req: Request, res: Respo
         currentStreamId: child.currentStreamId,
         feeBalance: finance.totalBalance,
         feeBilled: finance.totalBilled,
+        hasActiveTerm: finance.hasActiveTerm,
         attendance: {
           present: counts.PRESENT,
           absent: counts.ABSENT,

@@ -11,7 +11,12 @@ export const notFound: RequestHandler = (req, res) => {
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
   if (err instanceof AppError) {
-    res.status(err.statusCode).json({ success: false, message: err.message, details: err.details });
+    res.status(err.statusCode).json({
+      success: false,
+      message: err.message,
+      ...(err.details !== undefined ? { details: err.details } : {}),
+      ...(err.extras ?? {}),
+    });
     return;
   }
   if (err instanceof ZodError) {

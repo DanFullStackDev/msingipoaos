@@ -9,6 +9,7 @@ import { Stream } from '../models/Stream';
 import { TeacherAssignment } from '../models/TeacherAssignment';
 import { User } from '../models/User';
 import { AppError, asyncHandler } from '../utils/http';
+import { normalizeKenyanPhone } from '../utils/phone';
 import { getSchoolId, toObjectId } from '../utils/tenant';
 import {
   createAssignmentSchema,
@@ -19,6 +20,9 @@ import {
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const STAFF_SELECT = 'firstName lastName email phone role isActive lastLogin createdAt updatedAt';
+const GENERIC_EMAIL_CONFLICT_MSG =
+  'Unable to use this email address. Please use a different email or link an existing account.';
+const DEPUTY_MANAGEABLE_ROLES = new Set<Role>(['CLASS_TEACHER', 'SUBJECT_TEACHER']);
 
 // ----------------------------------------------------------------------- Staff
 
@@ -49,22 +53,27 @@ export const createStaff = asyncHandler(async (req: Request, res: Response) => {
   const schoolId = getSchoolId(req);
   const input = req.body as z.infer<typeof createStaffSchema>;
 
-  const existing = await User.exists({ email: input.email });
-  if (existing) throw new AppError(409, 'A user with this email already exists');
+  if (req.user!.role === 'DEPUTY_HEAD' && !DEPUTY_MANAGEABLE_ROLES.has(input.role)) {
+    throw new AppError(403, 'Deputy Heads can only create Class Teacher and Subject Teacher accounts');
+  }
 
+  const existing = await User.exists({ email: input.email });
+  if (existing) throw new AppError(409, GENERIC_EMAIL_CONFLICT_MSG);
+
+  const normalizedPhone = input.phone ? normalizeKenyanPhone(input.phone) : undefined;
   const passwordHash = await bcrypt.hash(input.password, 12);
   const created = await User.create({
     schoolId,
     firstName: input.firstName,
     lastName: input.lastName,
     email: input.email,
-    phone: input.phone,
+    phone: normalizedPhone,
     passwordHash,
     role: input.role,
     isActive: true,
     mustChangePassword: true,
   }).catch((err) => {
-    if (err?.code === 11000) throw new AppError(409, 'A user with this email already exists');
+    if (err?.code === 11000) throw new AppError(409, GENERIC_EMAIL_CONFLICT_MSG);
     throw err;
   });
 
@@ -88,11 +97,27 @@ export const updateStaff = asyncHandler(async (req: Request, res: Response) => {
   ) {
     throw new AppError(403, 'School Admin accounts cannot be modified or deactivated here');
   }
+  if (req.user!.role === 'DEPUTY_HEAD') {
+    if (!DEPUTY_MANAGEABLE_ROLES.has(doc.role)) {
+      throw new AppError(
+        403,
+        'Only a School Admin can modify, reset passwords, or change status for Deputy Head or Bursar accounts',
+      );
+    }
+    if (input.role !== undefined && !DEPUTY_MANAGEABLE_ROLES.has(input.role)) {
+      throw new AppError(
+        403,
+        'Only a School Admin can assign the Deputy Head or Bursar role',
+      );
+    }
+  }
 
   let shouldRevokeSessions = false;
   if (input.firstName !== undefined) doc.firstName = input.firstName;
   if (input.lastName !== undefined) doc.lastName = input.lastName;
-  if (input.phone !== undefined) doc.phone = input.phone ?? undefined;
+  if (input.phone !== undefined) {
+    doc.phone = input.phone ? normalizeKenyanPhone(input.phone) : undefined;
+  }
   if (input.role !== undefined) {
     if (input.role !== doc.role) shouldRevokeSessions = true;
     doc.role = input.role;
