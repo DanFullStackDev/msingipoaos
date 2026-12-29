@@ -45,6 +45,7 @@ import type {
   OnboardSchoolPayload,
   PaginatedInvoices,
   PaginatedPayments,
+  PaginatedPortfolios,
   PaginatedStudents,
   ParentAttendanceSummaryResponse,
   ParentOption,
@@ -542,7 +543,9 @@ export const assessmentsApi = {
     learningAreaId?: string;
     academicYearId?: string;
     termName?: TermName;
-  }) => (await api.get<ApiEnvelope<{ items: PortfolioItem[] }>>('/assessments/portfolios', { params })).data.data.items,
+    page?: number;
+    limit?: number;
+  }) => (await api.get<ApiEnvelope<PaginatedPortfolios>>('/assessments/portfolios', { params })).data.data,
 
   createPortfolio: async (payload: CreatePortfolioPayload) =>
     (await api.post<ApiEnvelope<{ item: PortfolioItem }>>('/assessments/portfolios', payload)).data.data.item,

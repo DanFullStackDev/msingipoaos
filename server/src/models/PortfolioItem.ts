@@ -27,7 +27,14 @@ const portfolioItemSchema = new Schema<IPortfolioItem>(
     strandName: { type: String, trim: true },
     title: { type: String, required: true, trim: true },
     description: { type: String, trim: true },
-    evidenceUrl: { type: String, trim: true },
+    evidenceUrl: {
+      type: String,
+      trim: true,
+      validate: {
+        validator: (v?: string) => !v || /^https?:\/\//i.test(v),
+        message: 'Evidence URL must start with http:// or https://',
+      },
+    },
     rubric: { type: String, enum: CBE_RUBRICS },
     uploadedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
@@ -35,5 +42,7 @@ const portfolioItemSchema = new Schema<IPortfolioItem>(
 );
 
 portfolioItemSchema.index({ schoolId: 1, studentId: 1, academicYearId: 1, termName: 1 });
+portfolioItemSchema.index({ schoolId: 1, academicYearId: 1, termName: 1, learningAreaId: 1, createdAt: -1 });
+portfolioItemSchema.index({ schoolId: 1, createdAt: -1 });
 
 export const PortfolioItem = model<IPortfolioItem>('PortfolioItem', portfolioItemSchema);

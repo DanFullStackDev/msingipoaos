@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useState } from 'react';
-import { CheckCircle2, ClipboardCheck, Loader2, Save, X } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { CheckCircle2, ClipboardCheck, Loader2, Lock, Save, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -15,9 +15,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { ErrorAlert, SimpleSelect } from '@/components/academics/shared';
+import { ConfirmDialog, ErrorAlert, SimpleSelect } from '@/components/academics/shared';
 import { useAsync } from '@/hooks/useAsync';
-import { assessmentsApi, getErrorMessage } from '@/lib/api';
+import { assessmentsApi, getErrorMessage, staffApi } from '@/lib/api';
 import {
   ASSESSMENT_TYPES,
   ASSESSMENT_TYPE_LABELS,
@@ -49,9 +49,11 @@ interface DraftRow {
 function GridTable({
   grid,
   onSaved,
+  onDirtyChange,
 }: {
   grid: AssessmentGridResponse;
   onSaved: (message: string) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const [drafts, setDrafts] = useState<Record<string, DraftRow>>(() => {
     const init: Record<string, DraftRow> = {};
@@ -71,20 +73,40 @@ function GridTable({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const updateRow = (studentId: string, patch: Partial<Omit<DraftRow, 'dirty'>>) => {
-    setDrafts((prev) => ({
-      ...prev,
-      [studentId]: { ...prev[studentId], ...patch, dirty: true },
-    }));
-  };
+  const lockedIds = new Set(grid.rows.filter((r) => r.isPublished).map((r) => r.student._id));
+  const lockedCount = lockedIds.size;
 
   const dirtyRows = grid.rows
+    .filter((r) => !lockedIds.has(r.student._id))
     .map((r) => ({ studentId: r.student._id, draft: drafts[r.student._id] }))
     .filter((x) => x.draft?.dirty && x.draft.rubric !== '');
 
   const missingRubricDirty = grid.rows.filter(
-    (r) => drafts[r.student._id]?.dirty && !drafts[r.student._id]?.rubric,
+    (r) => !lockedIds.has(r.student._id) && drafts[r.student._id]?.dirty && !drafts[r.student._id]?.rubric,
   ).length;
+
+  const anyDirty = grid.rows.some(
+    (r) => !lockedIds.has(r.student._id) && drafts[r.student._id]?.dirty,
+  );
+
+  useEffect(() => {
+    if (!anyDirty) return;
+    function handleBeforeUnload(e: BeforeUnloadEvent) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [anyDirty]);
+
+  const updateRow = (studentId: string, patch: Partial<Omit<DraftRow, 'dirty'>>) => {
+    if (lockedIds.has(studentId)) return;
+    setDrafts((prev) => ({
+      ...prev,
+      [studentId]: { ...prev[studentId], ...patch, dirty: true },
+    }));
+    onDirtyChange(true);
+  };
 
   async function saveAll() {
     setSaveError(null);
@@ -134,6 +156,10 @@ function GridTable({
         for (const e of entries) {
           if (next[e.studentId]) next[e.studentId] = { ...next[e.studentId], dirty: false };
         }
+        const stillDirty = Object.entries(next).some(
+          ([sid, row]) => !lockedIds.has(sid) && row.dirty,
+        );
+        onDirtyChange(stillDirty);
         return next;
       });
       onSaved(res.message);
@@ -146,14 +172,25 @@ function GridTable({
 
   return (
     <div className="space-y-4">
+      {lockedCount > 0 && (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+          <Lock className="mt-0.5 size-4 shrink-0 text-amber-600" />
+          <span>
+            <strong>{lockedCount} learner{lockedCount === 1 ? '' : 's'} locked:</strong> Report cards for locked rows have already been published. Unpublish the stream or report card in <em>Report Cards &amp; KNEC Export</em> before making edits.
+          </span>
+        </div>
+      )}
+
       <ErrorAlert message={saveError} />
 
       <Card className="overflow-hidden bg-white p-0">
         {grid.rows.length === 0 ? (
           <div className="flex flex-col items-center gap-2 py-16 text-center">
             <ClipboardCheck className="size-8 text-slate-300" />
-            <p className="font-medium text-slate-900">No active learners in this stream</p>
-            <p className="text-sm text-slate-500">Admit learners into {grid.meta.grade.name} {grid.meta.stream.name} first.</p>
+            <p className="font-medium text-slate-900">No active or assessed learners in this stream</p>
+            <p className="text-sm text-slate-500">
+              Admit learners into {grid.meta.grade.name} {grid.meta.stream.name} first.
+            </p>
           </div>
         ) : (
           <Table>
@@ -167,7 +204,8 @@ function GridTable({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {grid.rows.map(({ student }) => {
+              {grid.rows.map(({ student, isPublished }) => {
+                const locked = Boolean(isPublished);
                 const draft = drafts[student._id] ?? {
                   rubric: '',
                   scorePercentage: '',
@@ -178,13 +216,31 @@ function GridTable({
                   .filter(Boolean)
                   .join(' ');
                 return (
-                  <TableRow key={student._id} className={draft.dirty ? 'bg-emerald-50/30' : ''}>
+                  <TableRow
+                    key={student._id}
+                    className={
+                      locked
+                        ? 'bg-slate-50/80 opacity-85'
+                        : draft.dirty
+                          ? 'bg-emerald-50/30'
+                          : ''
+                    }
+                  >
                     <TableCell className="font-mono text-xs font-medium text-slate-700">
                       {student.admissionNumber}
                     </TableCell>
                     <TableCell>
-                      <div className="font-medium text-slate-900">{name}</div>
-                      {student.upi && <div className="font-mono text-[11px] text-slate-500">UPI: {student.upi}</div>}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium text-slate-900">{name}</span>
+                        {locked && (
+                          <Badge className="gap-1 bg-amber-50 px-1.5 py-0 text-[10px] text-amber-800 ring-1 ring-amber-200">
+                            <Lock className="size-2.5" /> Published · Locked
+                          </Badge>
+                        )}
+                      </div>
+                      {student.upi && (
+                        <div className="font-mono text-[11px] text-slate-500">UPI: {student.upi}</div>
+                      )}
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1.5">
@@ -194,9 +250,10 @@ function GridTable({
                             <button
                               key={code}
                               type="button"
-                              title={RUBRIC_LABELS[code]}
+                              disabled={locked}
+                              title={locked ? 'Published report card — locked' : RUBRIC_LABELS[code]}
                               onClick={() => updateRow(student._id, { rubric: code })}
-                              className={`h-9 w-11 rounded-md border text-xs font-bold transition-colors ${
+                              className={`h-9 w-11 rounded-md border text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                                 active ? RUBRIC_PILL_ACTIVE[code] : RUBRIC_PILL_IDLE[code]
                               }`}
                             >
@@ -212,6 +269,7 @@ function GridTable({
                         inputMode="decimal"
                         min={0}
                         max={100}
+                        disabled={locked}
                         value={draft.scorePercentage}
                         onChange={(e) => updateRow(student._id, { scorePercentage: e.target.value })}
                         placeholder="0–100"
@@ -220,9 +278,10 @@ function GridTable({
                     </TableCell>
                     <TableCell>
                       <Input
+                        disabled={locked}
                         value={draft.teacherRemark}
                         onChange={(e) => updateRow(student._id, { teacherRemark: e.target.value })}
-                        placeholder="Short observation…"
+                        placeholder={locked ? 'Locked (published)' : 'Short observation…'}
                         className="h-9"
                       />
                     </TableCell>
@@ -292,9 +351,21 @@ export function RubricGridTab({
   const [assessmentType, setAssessmentType] = useState<string>('FORMATIVE');
   const [strandChoice, setStrandChoice] = useState<string>(GENERAL_STRAND);
   const [notice, setNotice] = useState<string | null>(null);
+  const [hasDirtyRows, setHasDirtyRows] = useState(false);
+  const [pendingAction, setPendingAction] = useState<{ run: () => void } | null>(null);
 
   const isAdminOrDeputy = role === 'SCHOOL_ADMIN' || role === 'DEPUTY_HEAD';
-  const assignedStreamIds = new Set(assignments.map((a) => a.streamId?._id).filter(Boolean));
+  const isTeacher = role === 'CLASS_TEACHER' || role === 'SUBJECT_TEACHER';
+
+  // Fetch teacher assignments scoped to the selected academic year.
+  const assignFetcher = useCallback(
+    () => staffApi.listAssignments({ teacherId: userId, academicYearId: yearId }),
+    [userId, yearId],
+  );
+  const { data: yearAssignRes } = useAsync(assignFetcher, Boolean(isTeacher && userId && yearId));
+  const effectiveAssignments = isTeacher ? (yearAssignRes?.assignments ?? assignments) : [];
+
+  const assignedStreamIds = new Set(effectiveAssignments.map((a) => a.streamId?._id).filter(Boolean));
   const myClassTeacherStreamIds = new Set(
     streams.filter((s) => s.classTeacher?._id === userId).map((s) => s._id),
   );
@@ -316,7 +387,7 @@ export function RubricGridTab({
 
   const isClassTeacherForStream = role === 'CLASS_TEACHER' && myClassTeacherStreamIds.has(streamId);
   const assignedLaIdsForStream = new Set(
-    assignments.filter((a) => a.streamId?._id === streamId).map((a) => a.learningAreaId?._id),
+    effectiveAssignments.filter((a) => a.streamId?._id === streamId).map((a) => a.learningAreaId?._id),
   );
 
   const visibleLearningAreas = selectedGrade
@@ -349,6 +420,14 @@ export function RubricGridTab({
     ? `${grid.meta.academicYear._id}-${grid.meta.termName}-${grid.meta.stream._id}-${grid.meta.learningArea._id}-${grid.meta.assessmentType}-${grid.meta.strandName}`
     : '';
 
+  function requestFilterChange(apply: () => void) {
+    if (hasDirtyRows) {
+      setPendingAction({ run: apply });
+      return;
+    }
+    apply();
+  }
+
   return (
     <div className="space-y-4">
       <Card className="bg-white p-4">
@@ -357,7 +436,14 @@ export function RubricGridTab({
             <Label>Academic Year</Label>
             <SimpleSelect
               value={yearId}
-              onValueChange={setYearId}
+              onValueChange={(v) =>
+                requestFilterChange(() => {
+                  setYearId(v);
+                  setStreamId('');
+                  setLearningAreaId('');
+                  setStrandChoice(GENERAL_STRAND);
+                })
+              }
               placeholder="Select year"
               options={years.map((y) => ({ value: y._id, label: y.isCurrent ? `${y.name} (Active)` : y.name }))}
             />
@@ -366,7 +452,7 @@ export function RubricGridTab({
             <Label>Term</Label>
             <SimpleSelect
               value={termName}
-              onValueChange={setTermName}
+              onValueChange={(v) => requestFilterChange(() => setTermName(v))}
               options={TERM_NAMES.map((t) => ({ value: t, label: t }))}
             />
           </div>
@@ -374,7 +460,7 @@ export function RubricGridTab({
             <Label>Assessment Type</Label>
             <SimpleSelect
               value={assessmentType}
-              onValueChange={setAssessmentType}
+              onValueChange={(v) => requestFilterChange(() => setAssessmentType(v))}
               options={ASSESSMENT_TYPES.map((t) => ({ value: t, label: ASSESSMENT_TYPE_LABELS[t] }))}
             />
           </div>
@@ -382,12 +468,14 @@ export function RubricGridTab({
             <Label>Grade</Label>
             <SimpleSelect
               value={gradeId}
-              onValueChange={(v) => {
-                setGradeId(v);
-                setStreamId('');
-                setLearningAreaId('');
-                setStrandChoice(GENERAL_STRAND);
-              }}
+              onValueChange={(v) =>
+                requestFilterChange(() => {
+                  setGradeId(v);
+                  setStreamId('');
+                  setLearningAreaId('');
+                  setStrandChoice(GENERAL_STRAND);
+                })
+              }
               placeholder="Select grade"
               options={allowedGrades.map((g) => ({ value: g._id, label: g.name }))}
             />
@@ -396,11 +484,13 @@ export function RubricGridTab({
             <Label>Stream</Label>
             <SimpleSelect
               value={streamId}
-              onValueChange={(v) => {
-                setStreamId(v);
-                setLearningAreaId('');
-                setStrandChoice(GENERAL_STRAND);
-              }}
+              onValueChange={(v) =>
+                requestFilterChange(() => {
+                  setStreamId(v);
+                  setLearningAreaId('');
+                  setStrandChoice(GENERAL_STRAND);
+                })
+              }
               disabled={!gradeId}
               placeholder={gradeId ? 'Select stream' : 'Choose grade first'}
               options={visibleStreams.map((s) => ({ value: s._id, label: s.name }))}
@@ -410,10 +500,12 @@ export function RubricGridTab({
             <Label>Learning Area</Label>
             <SimpleSelect
               value={learningAreaId}
-              onValueChange={(v) => {
-                setLearningAreaId(v);
-                setStrandChoice(GENERAL_STRAND);
-              }}
+              onValueChange={(v) =>
+                requestFilterChange(() => {
+                  setLearningAreaId(v);
+                  setStrandChoice(GENERAL_STRAND);
+                })
+              }
               disabled={!streamId}
               placeholder={streamId ? 'Select learning area' : 'Choose stream first'}
               options={visibleLearningAreas.map((la) => ({
@@ -429,7 +521,7 @@ export function RubricGridTab({
             <Label>Strand (optional)</Label>
             <SimpleSelect
               value={strandChoice}
-              onValueChange={setStrandChoice}
+              onValueChange={(v) => requestFilterChange(() => setStrandChoice(v))}
               options={[
                 { value: GENERAL_STRAND, label: 'General (Overall learning area)' },
                 ...selectedLa.strands.map((s) => ({ value: s.name, label: s.name })),
@@ -475,12 +567,27 @@ export function RubricGridTab({
         <GridTable
           key={gridKey}
           grid={grid}
+          onDirtyChange={setHasDirtyRows}
           onSaved={(msg) => {
             setNotice(msg);
             reload();
           }}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={!!pendingAction}
+        onOpenChange={(open) => !open && setPendingAction(null)}
+        title="Discard unsaved rubric changes?"
+        description="You have unsaved assessment entries in this grid. Switching filters now will discard those edits."
+        confirmLabel="Discard Changes"
+        onConfirm={async () => {
+          const action = pendingAction;
+          setHasDirtyRows(false);
+          setPendingAction(null);
+          action?.run();
+        }}
+      />
     </div>
   );
 }

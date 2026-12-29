@@ -12,13 +12,15 @@ import { assessmentsApi } from '@/lib/api';
 import { formatDate } from '@/lib/format';
 import { RUBRIC_BADGE_STYLES } from './rubricStyles';
 
+const isSafeHttpUrl = (url?: string) => Boolean(url && /^https?:\/\//i.test(url.trim()));
+
 export function ParentAssessmentsView() {
   const fetcher = useCallback(async () => {
-    const [reportsRes, portfolios] = await Promise.all([
+    const [reportsRes, portfoliosRes] = await Promise.all([
       assessmentsApi.listParentReportCards(),
-      assessmentsApi.listPortfolios(),
+      assessmentsApi.listPortfolios({ page: 1, limit: 50 }),
     ]);
-    return { ...reportsRes, portfolios };
+    return { ...reportsRes, portfolios: portfoliosRes.items };
   }, []);
 
   const { data, loading, error } = useAsync(fetcher);
@@ -150,7 +152,7 @@ export function ParentAssessmentsView() {
 
                   <div className="mt-auto flex items-center justify-between border-t border-slate-100 pt-2.5">
                     <span className="text-[11px] text-slate-400">{formatDate(item.createdAt)}</span>
-                    {item.evidenceUrl && (
+                    {isSafeHttpUrl(item.evidenceUrl) && (
                       <Button
                         variant="outline"
                         size="sm"

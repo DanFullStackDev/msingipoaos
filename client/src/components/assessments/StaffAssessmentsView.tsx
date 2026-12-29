@@ -79,7 +79,7 @@ export function StaffAssessmentsView() {
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="grid">
+        <TabsContent value="grid" keepMounted>
           <RubricGridTab
             role={role}
             userId={userId}
@@ -91,11 +91,11 @@ export function StaffAssessmentsView() {
           />
         </TabsContent>
 
-        <TabsContent value="reports">
+        <TabsContent value="reports" keepMounted>
           <ReportCardsTab role={role} years={years} grades={grades} streams={streams} />
         </TabsContent>
 
-        <TabsContent value="portfolios">
+        <TabsContent value="portfolios" keepMounted>
           <PortfoliosTab
             role={role}
             userId={userId}

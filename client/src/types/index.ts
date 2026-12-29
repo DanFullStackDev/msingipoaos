@@ -942,8 +942,10 @@ export interface AssessmentGridRow {
     middleName?: string;
     lastName: string;
     gender: Gender;
+    status?: StudentStatus;
   };
   assessment: AssessmentRecord | null;
+  isPublished?: boolean;
 }
 
 export interface AssessmentGridResponse {
@@ -980,6 +982,8 @@ export interface TermReport {
   academicYearId: string | { _id: string; name: string };
   termName: TermName;
   studentId: string;
+  gradeId?: string | { _id: string; name: string; level?: CurriculumLevel } | null;
+  streamId?: string | { _id: string; name: string } | null;
   classTeacherRemark?: string;
   headTeacherRemark?: string;
   nextTermOpensOn?: string;
@@ -1012,6 +1016,8 @@ export interface ParentPublishedReport {
   _id: string;
   academicYearId: { _id: string; name: string } | null;
   termName: TermName;
+  gradeId?: string | { _id: string; name: string; level?: CurriculumLevel } | null;
+  streamId?: string | { _id: string; name: string } | null;
   studentId: {
     _id: string;
     firstName: string;
@@ -1121,6 +1127,16 @@ export interface PortfolioItem {
   rubric?: CbeRubric;
   uploadedBy?: { _id: string; firstName: string; lastName: string; role: Role } | null;
   createdAt: string;
+}
+
+export interface PaginatedPortfolios {
+  items: PortfolioItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
 }
 
 export interface CreatePortfolioPayload {

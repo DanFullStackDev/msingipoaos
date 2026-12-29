@@ -43,6 +43,7 @@ function RemarksEditor({
   onSaved: () => void;
 }) {
   const isAdminOrDeputy = role === 'SCHOOL_ADMIN' || role === 'DEPUTY_HEAD';
+  const lockedForTeacher = !isAdminOrDeputy && Boolean(report.termReport?.isPublished);
   const [classRemark, setClassRemark] = useState(report.termReport?.classTeacherRemark ?? '');
   const [headRemark, setHeadRemark] = useState(report.termReport?.headTeacherRemark ?? '');
   const [nextOpens, setNextOpens] = useState(
@@ -90,6 +91,11 @@ function RemarksEditor({
       </CardHeader>
       <CardContent>
         <form onSubmit={onSubmit} className="space-y-4">
+          {lockedForTeacher && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              This report card is published and locked. Ask a School Admin or Deputy Head to unpublish it before editing remarks.
+            </div>
+          )}
           <ErrorAlert message={error} />
           {savedMsg && (
             <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
@@ -101,6 +107,7 @@ function RemarksEditor({
             <Label htmlFor="ct-remark">Class Teacher’s Remark</Label>
             <Textarea
               id="ct-remark"
+              disabled={lockedForTeacher}
               value={classRemark}
               onChange={(e) => setClassRemark(e.target.value)}
               placeholder="Write constructive CBE competency observations…"
@@ -153,7 +160,7 @@ function RemarksEditor({
           )}
 
           <div className="flex justify-end">
-            <Button type="submit" disabled={saving} className="font-semibold">
+            <Button type="submit" disabled={saving || lockedForTeacher} className="font-semibold">
               {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
               Save Remarks
             </Button>

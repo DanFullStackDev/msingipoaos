@@ -21,6 +21,7 @@ import { Stream } from '../models/Stream';
 import { Student } from '../models/Student';
 import { TeacherAssignment } from '../models/TeacherAssignment';
 import { TermReport } from '../models/TermReport';
+import { buildCsvWithBom } from '../utils/csv';
 import { AppError, asyncHandler } from '../utils/http';
 import { getTeacherAssignedStreamIds } from '../utils/teacherScope';
 import { getSchoolId, toObjectId } from '../utils/tenant';
@@ -112,19 +113,8 @@ async function assertTeacherScope(
   throw new AppError(403, 'You do not have permission to assess this stream');
 }
 
-function csvCell(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'number') return String(value);
-  let str = String(value);
-  // Neutralize CSV formula injection in spreadsheet apps.
-  if (/^[=+\-@\t\r]/.test(str)) {
-    str = `'${str}`;
-  }
-  if (/[",\r\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
+const compareAdmNo = (a?: string, b?: string) =>
+  (a ?? '').localeCompare(b ?? '', undefined, { numeric: true, sensitivity: 'base' });
 
 // ------------------------------------------------------------------ Entry Grid
 
@@ -170,13 +160,15 @@ export const getAssessmentGrid = asyncHandler(async (req: Request, res: Response
   if (!grade || learningArea.level !== grade.level) {
     throw new AppError(400, `${learningArea.name} does not match the CBE level of ${grade?.name ?? 'this grade'}`);
   }
+  if (strandName !== '' && !learningArea.strands.some((s) => s.name === strandName)) {
+    throw new AppError(400, `Strand "${strandName}" does not exist under ${learningArea.name}`);
+  }
 
   await assertTeacherScope(req, { schoolId, academicYearId, streamId, learningAreaId });
 
-  const [students, assessments] = await Promise.all([
+  const [activeStudents, assessments, termAssessmentStudentIds, termReportDocs] = await Promise.all([
     Student.find({ schoolId, currentStreamId: streamId, status: 'ACTIVE' })
-      .select('admissionNumber upi firstName middleName lastName gender')
-      .sort({ admissionNumber: 1 })
+      .select('admissionNumber upi firstName middleName lastName gender status')
       .lean(),
     Assessment.find({
       schoolId,
@@ -187,8 +179,51 @@ export const getAssessmentGrid = asyncHandler(async (req: Request, res: Response
       assessmentType,
       strandName,
     }).lean(),
+    Assessment.distinct('studentId', { schoolId, academicYearId, termName, streamId }),
+    TermReport.find({ schoolId, academicYearId, termName, streamId })
+      .select('studentId isPublished')
+      .lean(),
   ]);
 
+  const activeIdSet = new Set(activeStudents.map((s) => String(s._id)));
+  const extraIdSet = new Set<string>();
+  for (const id of termAssessmentStudentIds) {
+    const str = String(id);
+    if (!activeIdSet.has(str)) extraIdSet.add(str);
+  }
+  for (const r of termReportDocs) {
+    const str = String(r.studentId);
+    if (!activeIdSet.has(str)) extraIdSet.add(str);
+  }
+
+  const historicalStudents =
+    extraIdSet.size > 0
+      ? await Student.find({
+          schoolId,
+          _id: { $in: [...extraIdSet].map((id) => new Types.ObjectId(id)) },
+        })
+          .select('admissionNumber upi firstName middleName lastName gender status')
+          .lean()
+      : [];
+
+  const students = [...activeStudents, ...historicalStudents].sort((a, b) =>
+    compareAdmNo(a.admissionNumber, b.admissionNumber),
+  );
+  const allStudentIds = students.map((s) => s._id);
+
+  const publishedReports =
+    allStudentIds.length > 0
+      ? await TermReport.find({
+          schoolId,
+          academicYearId,
+          termName,
+          studentId: { $in: allStudentIds },
+          isPublished: true,
+        })
+          .select('studentId')
+          .lean()
+      : [];
+  const publishedSet = new Set(publishedReports.map((r) => String(r.studentId)));
   const byStudent = new Map(assessments.map((a) => [String(a.studentId), a]));
 
   res.json({
@@ -206,6 +241,7 @@ export const getAssessmentGrid = asyncHandler(async (req: Request, res: Response
       rows: students.map((student) => ({
         student,
         assessment: byStudent.get(String(student._id)) ?? null,
+        isPublished: publishedSet.has(String(student._id)),
       })),
     },
   });
@@ -224,7 +260,7 @@ export const bulkUpsertAssessments = asyncHandler(async (req: Request, res: Resp
   const [year, stream, learningArea] = await Promise.all([
     AcademicYear.findOne({ _id: academicYearId, schoolId }).select('_id').lean(),
     Stream.findOne({ _id: streamId, schoolId }).populate('gradeId', 'level name').lean(),
-    LearningArea.findOne({ _id: learningAreaId, schoolId }).select('_id level name').lean(),
+    LearningArea.findOne({ _id: learningAreaId, schoolId }).select('_id level name strands').lean(),
   ]);
   if (!year) throw new AppError(404, 'Academic year not found');
   if (!stream) throw new AppError(404, 'Stream not found');
@@ -234,22 +270,61 @@ export const bulkUpsertAssessments = asyncHandler(async (req: Request, res: Resp
   if (!grade || learningArea.level !== grade.level) {
     throw new AppError(400, `${learningArea.name} does not match the CBE level of ${grade?.name ?? 'this grade'}`);
   }
+  if (strandName !== '' && !learningArea.strands.some((s) => s.name === strandName)) {
+    throw new AppError(400, `Strand "${strandName}" does not exist under ${learningArea.name}`);
+  }
 
   await assertTeacherScope(req, { schoolId, academicYearId, streamId, learningAreaId });
 
   const uniqueStudentIds = [...new Set(input.entries.map((e) => e.studentId))].map((id) =>
     toObjectId(id, 'student'),
   );
-  const validStudents = await Student.find({
-    schoolId,
-    currentStreamId: streamId,
-    _id: { $in: uniqueStudentIds },
-  })
-    .select('_id')
-    .lean();
+  const [currentStreamStudents, histAssessmentIds, histReportIds] = await Promise.all([
+    Student.find({
+      schoolId,
+      currentStreamId: streamId,
+      _id: { $in: uniqueStudentIds },
+    })
+      .select('_id')
+      .lean(),
+    Assessment.distinct('studentId', {
+      schoolId,
+      academicYearId,
+      termName: input.termName,
+      streamId,
+      studentId: { $in: uniqueStudentIds },
+    }),
+    TermReport.distinct('studentId', {
+      schoolId,
+      academicYearId,
+      termName: input.termName,
+      streamId,
+      studentId: { $in: uniqueStudentIds },
+    }),
+  ]);
 
-  if (validStudents.length !== uniqueStudentIds.length) {
+  const validIdSet = new Set<string>([
+    ...currentStreamStudents.map((s) => String(s._id)),
+    ...histAssessmentIds.map((id) => String(id)),
+    ...histReportIds.map((id) => String(id)),
+  ]);
+
+  if (uniqueStudentIds.some((id) => !validIdSet.has(String(id)))) {
     throw new AppError(400, 'One or more students do not belong to the selected stream in this school');
+  }
+
+  const hasPublished = await TermReport.exists({
+    schoolId,
+    academicYearId,
+    termName: input.termName,
+    studentId: { $in: uniqueStudentIds },
+    isPublished: true,
+  });
+  if (hasPublished) {
+    throw new AppError(
+      409,
+      'One or more learners already have a published report card for this term. Unpublish the stream or report card before editing assessments.',
+    );
   }
 
   const ops = input.entries.map((entry) => {
@@ -325,6 +400,8 @@ export const listReportCards = asyncHandler(async (req: Request, res: Response) 
         .lean(),
       TermReport.find({ schoolId, studentId: { $in: childIds }, isPublished: true })
         .populate('academicYearId', 'name')
+        .populate('gradeId', 'name level')
+        .populate('streamId', 'name')
         .populate({
           path: 'studentId',
           select: 'firstName middleName lastName admissionNumber upi currentGradeId currentStreamId',
@@ -337,65 +414,125 @@ export const listReportCards = asyncHandler(async (req: Request, res: Response) 
         .lean(),
     ]);
 
-    res.json({ success: true, data: { children, publishedReports } });
+    const normalizedPublished = publishedReports.map((rep) => {
+      const s = rep.studentId as unknown as
+        | (Record<string, unknown> & { currentGradeId?: unknown; currentStreamId?: unknown })
+        | null;
+      if (!s) return rep;
+      return {
+        ...rep,
+        studentId: {
+          ...s,
+          currentGradeId: rep.gradeId ?? s.currentGradeId,
+          currentStreamId: rep.streamId ?? s.currentStreamId,
+        },
+      };
+    });
+
+    res.json({ success: true, data: { children, publishedReports: normalizedPublished } });
     return;
   }
 
-  // Staff view: learners in a stream/grade merged with TermReport status & assessed subject count.
+  // Staff view: union active learners with historical learners who have records in this term/grade/stream.
   const yearParam = typeof req.query.academicYearId === 'string' ? req.query.academicYearId : undefined;
   const termParam = typeof req.query.termName === 'string' ? req.query.termName : undefined;
   const { year, termName } = await resolveYearAndTerm(schoolId, yearParam, termParam);
 
-  const studentFilter: Record<string, unknown> = { schoolId, status: 'ACTIVE' };
-  if (typeof req.query.gradeId === 'string' && req.query.gradeId !== '') {
-    studentFilter.currentGradeId = toObjectId(req.query.gradeId, 'grade');
-  }
+  const requestedGradeId =
+    typeof req.query.gradeId === 'string' && req.query.gradeId !== ''
+      ? toObjectId(req.query.gradeId, 'grade')
+      : null;
+
   const isTeacher = req.user!.role === 'CLASS_TEACHER' || req.user!.role === 'SUBJECT_TEACHER';
   const allowedStreamIds = isTeacher
     ? await getTeacherAssignedStreamIds(schoolId, req.user!.role, req.user!.userId, year._id)
     : null;
 
+  let streamFilter: Types.ObjectId | { $in: Types.ObjectId[] } | null = null;
   if (typeof req.query.streamId === 'string' && req.query.streamId !== '') {
     const requestedStreamId = toObjectId(req.query.streamId, 'stream');
     if (allowedStreamIds && !allowedStreamIds.some((id) => id.equals(requestedStreamId))) {
       throw new AppError(403, 'You are not assigned to view report cards for this stream');
     }
-    studentFilter.currentStreamId = requestedStreamId;
+    streamFilter = requestedStreamId;
   } else if (allowedStreamIds) {
-    studentFilter.currentStreamId = { $in: allowedStreamIds };
+    streamFilter = { $in: allowedStreamIds };
   }
 
-  const students = await Student.find(studentFilter)
-    .select('admissionNumber upi firstName middleName lastName currentGradeId currentStreamId')
-    .populate('currentGradeId', 'name level')
-    .populate('currentStreamId', 'name')
-    .sort({ admissionNumber: 1 })
-    .lean();
+  const activeFilter: Record<string, unknown> = { schoolId, status: 'ACTIVE' };
+  if (requestedGradeId) activeFilter.currentGradeId = requestedGradeId;
+  if (streamFilter) activeFilter.currentStreamId = streamFilter;
 
-  const studentIds = students.map((s) => s._id);
+  const histMatch: Record<string, unknown> = { schoolId, academicYearId: year._id, termName };
+  if (requestedGradeId) histMatch.gradeId = requestedGradeId;
+  if (streamFilter) histMatch.streamId = streamFilter;
+
+  const [activeStudents, histReportIds, histAssessmentIds] = await Promise.all([
+    Student.find(activeFilter)
+      .select('admissionNumber upi firstName middleName lastName currentGradeId currentStreamId')
+      .populate('currentGradeId', 'name level')
+      .populate('currentStreamId', 'name')
+      .lean(),
+    TermReport.distinct('studentId', histMatch),
+    Assessment.distinct('studentId', histMatch),
+  ]);
+
+  const activeIds = new Set(activeStudents.map((s) => String(s._id)));
+  const extraIds = new Set<string>();
+  for (const id of histReportIds) {
+    if (!activeIds.has(String(id))) extraIds.add(String(id));
+  }
+  for (const id of histAssessmentIds) {
+    if (!activeIds.has(String(id))) extraIds.add(String(id));
+  }
+
+  const extraStudents =
+    extraIds.size > 0
+      ? await Student.find({
+          schoolId,
+          _id: { $in: [...extraIds].map((id) => new Types.ObjectId(id)) },
+        })
+          .select('admissionNumber upi firstName middleName lastName currentGradeId currentStreamId')
+          .populate('currentGradeId', 'name level')
+          .populate('currentStreamId', 'name')
+          .lean()
+      : [];
+
+  const candidateStudents = [...activeStudents, ...extraStudents];
+  const candidateIds = candidateStudents.map((s) => s._id);
 
   const [reports, counts] =
-    studentIds.length > 0
+    candidateIds.length > 0
       ? await Promise.all([
           TermReport.find({
             schoolId,
             academicYearId: year._id,
             termName,
-            studentId: { $in: studentIds },
-          }).lean(),
-          Assessment.aggregate<{ _id: Types.ObjectId; areas: Types.ObjectId[] }>([
+            studentId: { $in: candidateIds },
+          })
+            .populate('gradeId', 'name level')
+            .populate('streamId', 'name')
+            .lean(),
+          Assessment.aggregate<{
+            _id: Types.ObjectId;
+            areas: Types.ObjectId[];
+            histGradeId: Types.ObjectId | null;
+            histStreamId: Types.ObjectId | null;
+          }>([
             {
               $match: {
                 schoolId,
                 academicYearId: year._id,
                 termName,
-                studentId: { $in: studentIds },
+                studentId: { $in: candidateIds },
               },
             },
             {
               $group: {
                 _id: '$studentId',
                 areas: { $addToSet: '$learningAreaId' },
+                histGradeId: { $first: '$gradeId' },
+                histStreamId: { $first: '$streamId' },
               },
             },
           ]),
@@ -403,18 +540,82 @@ export const listReportCards = asyncHandler(async (req: Request, res: Response) 
       : [[], []];
 
   const reportMap = new Map(reports.map((r) => [String(r.studentId), r]));
-  const areaCountMap = new Map(counts.map((c) => [String(c._id), c.areas.length]));
+  const countMap = new Map(counts.map((c) => [String(c._id), c]));
+
+  // Look up historical grade/stream metadata for records that lack a TermReport snapshot.
+  const fallbackGradeIds = new Set<string>();
+  const fallbackStreamIds = new Set<string>();
+  for (const c of counts) {
+    const rep = reportMap.get(String(c._id));
+    if (!rep?.gradeId && c.histGradeId) fallbackGradeIds.add(String(c.histGradeId));
+    if (!rep?.streamId && c.histStreamId) fallbackStreamIds.add(String(c.histStreamId));
+  }
+
+  const [fallbackGrades, fallbackStreams] = await Promise.all([
+    fallbackGradeIds.size > 0
+      ? Grade.find({ schoolId, _id: { $in: [...fallbackGradeIds].map((id) => new Types.ObjectId(id)) } })
+          .select('name level')
+          .lean()
+      : Promise.resolve([]),
+    fallbackStreamIds.size > 0
+      ? Stream.find({ schoolId, _id: { $in: [...fallbackStreamIds].map((id) => new Types.ObjectId(id)) } })
+          .select('name')
+          .lean()
+      : Promise.resolve([]),
+  ]);
+  const fallbackGradeMap = new Map(fallbackGrades.map((g) => [String(g._id), g]));
+  const fallbackStreamMap = new Map(fallbackStreams.map((s) => [String(s._id), s]));
+
+  const allowedStreamIdStrSet =
+    streamFilter && '_bsontype' in streamFilter
+      ? new Set([String(streamFilter)])
+      : streamFilter && '$in' in streamFilter
+        ? new Set(streamFilter.$in.map((id) => String(id)))
+        : null;
+
+  const rows = candidateStudents
+    .map((student) => {
+      const sid = String(student._id);
+      const rep = reportMap.get(sid) ?? null;
+      const agg = countMap.get(sid);
+
+      const resolvedGrade =
+        (rep?.gradeId as unknown as { _id: Types.ObjectId; name: string; level: string } | null) ??
+        (agg?.histGradeId ? fallbackGradeMap.get(String(agg.histGradeId)) ?? null : null) ??
+        (student.currentGradeId as unknown as { _id: Types.ObjectId; name: string; level: string } | null);
+
+      const resolvedStream =
+        (rep?.streamId as unknown as { _id: Types.ObjectId; name: string } | null) ??
+        (agg?.histStreamId ? fallbackStreamMap.get(String(agg.histStreamId)) ?? null : null) ??
+        (student.currentStreamId as unknown as { _id: Types.ObjectId; name: string } | null);
+
+      return {
+        student: {
+          ...student,
+          currentGradeId: resolvedGrade,
+          currentStreamId: resolvedStream,
+        },
+        termReport: rep,
+        assessedLearningAreas: agg?.areas.length ?? 0,
+      };
+    })
+    .filter(({ student }) => {
+      if (requestedGradeId && String(student.currentGradeId?._id ?? '') !== String(requestedGradeId)) {
+        return false;
+      }
+      if (allowedStreamIdStrSet && !allowedStreamIdStrSet.has(String(student.currentStreamId?._id ?? ''))) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => compareAdmNo(a.student.admissionNumber, b.student.admissionNumber));
 
   res.json({
     success: true,
     data: {
       academicYear: year,
       termName,
-      rows: students.map((student) => ({
-        student,
-        termReport: reportMap.get(String(student._id)) ?? null,
-        assessedLearningAreas: areaCountMap.get(String(student._id)) ?? 0,
-      })),
+      rows,
     },
   });
 });
@@ -427,7 +628,7 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
 
   const { year, termName } = await resolveYearAndTerm(schoolId, yearParam, termParam);
 
-  const [school, student, termReport] = await Promise.all([
+  const [school, student, termReport, assessments] = await Promise.all([
     School.findById(schoolId).select('name code email phone address logoUrl').lean(),
     Student.findOne({ _id: studentId, schoolId })
       .populate('currentGradeId', 'name level')
@@ -437,10 +638,59 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
         populate: { path: 'classTeacherId', select: 'firstName lastName' },
       })
       .lean(),
-    TermReport.findOne({ schoolId, academicYearId: year._id, termName, studentId }).lean(),
+    TermReport.findOne({ schoolId, academicYearId: year._id, termName, studentId })
+      .populate('gradeId', 'name level')
+      .populate({
+        path: 'streamId',
+        select: 'name classTeacherId',
+        populate: { path: 'classTeacherId', select: 'firstName lastName' },
+      })
+      .lean(),
+    Assessment.find({
+      schoolId,
+      academicYearId: year._id,
+      termName,
+      studentId,
+    })
+      .populate('learningAreaId', 'name code level isCore')
+      .sort({ createdAt: 1 })
+      .lean(),
   ]);
 
   if (!student) throw new AppError(404, 'Student not found');
+
+  // Resolve historical grade, stream, and class teacher snapshot for this term.
+  const firstAssessment = assessments[0];
+  let resolvedGrade =
+    (termReport?.gradeId as unknown as { _id: Types.ObjectId; name: string; level: string } | null) ?? null;
+  let resolvedStream =
+    (termReport?.streamId as unknown as {
+      _id: Types.ObjectId;
+      name: string;
+      classTeacherId?: { _id: Types.ObjectId; firstName: string; lastName: string } | null;
+    } | null) ?? null;
+
+  if (!resolvedGrade && firstAssessment?.gradeId) {
+    resolvedGrade = await Grade.findOne({ _id: firstAssessment.gradeId, schoolId })
+      .select('name level')
+      .lean();
+  }
+  if (!resolvedStream && firstAssessment?.streamId) {
+    resolvedStream = (await Stream.findOne({ _id: firstAssessment.streamId, schoolId })
+      .select('name classTeacherId')
+      .populate('classTeacherId', 'firstName lastName')
+      .lean()) as unknown as typeof resolvedStream;
+  }
+
+  const finalGrade =
+    resolvedGrade ?? (student.currentGradeId as unknown as { _id: Types.ObjectId; name: string; level: string } | null);
+  const finalStream =
+    resolvedStream ??
+    (student.currentStreamId as unknown as {
+      _id: Types.ObjectId;
+      name: string;
+      classTeacherId?: { _id: Types.ObjectId; firstName: string; lastName: string } | null;
+    } | null);
 
   if (req.user!.role === 'PARENT') {
     const isParent = student.guardians.some((g) => String(g.parentUserId) === req.user!.userId);
@@ -459,32 +709,17 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
     const inAllowedCurrentStream = Boolean(
       currentStreamObj?._id && allowedStreamIds.some((id) => id.equals(currentStreamObj._id!)),
     );
+    const inAllowedHistoricalStream = Boolean(
+      finalStream?._id && allowedStreamIds.some((id) => id.equals(finalStream._id)),
+    );
     const hasScopedTermAssessment =
-      !inAllowedCurrentStream && allowedStreamIds.length > 0
-        ? Boolean(
-            await Assessment.exists({
-              schoolId,
-              academicYearId: year._id,
-              termName,
-              studentId,
-              streamId: { $in: allowedStreamIds },
-            }),
-          )
+      !inAllowedCurrentStream && !inAllowedHistoricalStream && allowedStreamIds.length > 0
+        ? assessments.some((a) => allowedStreamIds.some((id) => id.equals(a.streamId)))
         : false;
-    if (!inAllowedCurrentStream && !hasScopedTermAssessment) {
+    if (!inAllowedCurrentStream && !inAllowedHistoricalStream && !hasScopedTermAssessment) {
       throw new AppError(403, 'You do not have permission to view this learner’s report card');
     }
   }
-
-  const assessments = await Assessment.find({
-    schoolId,
-    academicYearId: year._id,
-    termName,
-    studentId,
-  })
-    .populate('learningAreaId', 'name code level isCore')
-    .sort({ createdAt: 1 })
-    .lean();
 
   const grouped = new Map<
     string,
@@ -565,8 +800,8 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
     admissionNumber: student.admissionNumber,
     upi: student.upi,
     gender: student.gender,
-    currentGradeId: student.currentGradeId,
-    currentStreamId: student.currentStreamId,
+    currentGradeId: finalGrade,
+    currentStreamId: finalStream,
     photoUrl: student.photoUrl,
   };
 
@@ -595,16 +830,23 @@ export const updateReportRemarks = asyncHandler(async (req: Request, res: Respon
   const input = req.body as z.infer<typeof updateReportRemarksSchema>;
   const academicYearId = toObjectId(input.academicYearId, 'academic year');
 
-  const [student, year] = await Promise.all([
-    Student.findOne({ _id: studentId, schoolId }).select('_id currentStreamId').lean(),
+  const [student, year, existingReport, firstAssessment] = await Promise.all([
+    Student.findOne({ _id: studentId, schoolId }).select('_id currentGradeId currentStreamId').lean(),
     AcademicYear.exists({ _id: academicYearId, schoolId }),
+    TermReport.findOne({ schoolId, academicYearId, termName: input.termName, studentId }).lean(),
+    Assessment.findOne({ schoolId, academicYearId, termName: input.termName, studentId })
+      .select('gradeId streamId')
+      .lean(),
   ]);
   if (!student) throw new AppError(404, 'Student not found');
   if (!year) throw new AppError(404, 'Academic year not found');
 
+  const effectiveGradeId = existingReport?.gradeId ?? firstAssessment?.gradeId ?? student.currentGradeId;
+  const effectiveStreamId = existingReport?.streamId ?? firstAssessment?.streamId ?? student.currentStreamId;
+
   if (req.user!.role === 'CLASS_TEACHER' || req.user!.role === 'SUBJECT_TEACHER') {
     const isClassTeacher = await Stream.exists({
-      _id: student.currentStreamId,
+      _id: effectiveStreamId,
       schoolId,
       classTeacherId: toObjectId(req.user!.userId, 'user'),
     });
@@ -614,9 +856,18 @@ export const updateReportRemarks = asyncHandler(async (req: Request, res: Respon
     if (input.headTeacherRemark !== undefined || input.isPublished !== undefined || input.nextTermOpensOn !== undefined) {
       throw new AppError(403, 'Only the School Admin or Deputy Head can set head teacher remarks, opening date, or publish status');
     }
+    if (existingReport?.isPublished) {
+      throw new AppError(
+        409,
+        'This report card is already published. Ask an administrator to unpublish it before editing remarks.',
+      );
+    }
   }
 
-  const setFields: Record<string, unknown> = {};
+  const setFields: Record<string, unknown> = {
+    gradeId: effectiveGradeId,
+    streamId: effectiveStreamId,
+  };
   const unsetFields: Record<string, 1> = {};
 
   if (input.classTeacherRemark === null) unsetFields.classTeacherRemark = 1;
@@ -653,31 +904,44 @@ export const publishStreamReports = asyncHandler(async (req: Request, res: Respo
 
   const [year, stream] = await Promise.all([
     AcademicYear.exists({ _id: academicYearId, schoolId }),
-    Stream.findOne({ _id: streamId, schoolId }).select('_id name').lean(),
+    Stream.findOne({ _id: streamId, schoolId }).select('_id name gradeId').lean(),
   ]);
   if (!year) throw new AppError(404, 'Academic year not found');
   if (!stream) throw new AppError(404, 'Stream not found');
 
-  const students = await Student.find({ schoolId, currentStreamId: streamId, status: 'ACTIVE' })
-    .select('_id')
-    .lean();
+  const [activeStudents, histAssessmentIds, histReportIds] = await Promise.all([
+    Student.find({ schoolId, currentStreamId: streamId, status: 'ACTIVE' }).select('_id').lean(),
+    Assessment.distinct('studentId', { schoolId, academicYearId, termName: input.termName, streamId }),
+    TermReport.distinct('studentId', { schoolId, academicYearId, termName: input.termName, streamId }),
+  ]);
 
-  if (students.length === 0) {
+  const studentIdSet = new Set<string>([
+    ...activeStudents.map((s) => String(s._id)),
+    ...histAssessmentIds.map((id) => String(id)),
+    ...histReportIds.map((id) => String(id)),
+  ]);
+  const allStudentIds = [...studentIdSet].map((id) => new Types.ObjectId(id));
+
+  if (allStudentIds.length === 0) {
     res.json({
       success: true,
-      message: 'No active learners in this stream',
+      message: 'No active or assessed learners in this stream',
       data: { count: 0, isPublished: input.isPublished },
     });
     return;
   }
 
   await TermReport.bulkWrite(
-    students.map((s) => ({
+    allStudentIds.map((sid) => ({
       updateOne: {
-        filter: { schoolId, academicYearId, termName: input.termName, studentId: s._id },
+        filter: { schoolId, academicYearId, termName: input.termName, studentId: sid },
         update: {
-          $set: { isPublished: input.isPublished },
-          $setOnInsert: { schoolId, academicYearId, termName: input.termName, studentId: s._id },
+          $set: {
+            isPublished: input.isPublished,
+            gradeId: stream.gradeId,
+            streamId: stream._id,
+          },
+          $setOnInsert: { schoolId, academicYearId, termName: input.termName, studentId: sid },
         },
         upsert: true,
       },
@@ -687,8 +951,8 @@ export const publishStreamReports = asyncHandler(async (req: Request, res: Respo
 
   res.json({
     success: true,
-    message: `${students.length} report card${students.length === 1 ? '' : 's'} ${input.isPublished ? 'published' : 'moved back to draft'}`,
-    data: { count: students.length, isPublished: input.isPublished },
+    message: `${allStudentIds.length} report card${allStudentIds.length === 1 ? '' : 's'} ${input.isPublished ? 'published' : 'moved back to draft'}`,
+    data: { count: allStudentIds.length, isPublished: input.isPublished },
   });
 });
 
@@ -719,36 +983,106 @@ export const exportKnecCsv = asyncHandler(async (req: Request, res: Response) =>
   if (!year) throw new AppError(404, 'Academic year not found');
   if (!grade) throw new AppError(404, 'Grade not found');
 
-  const isTeacher = req.user!.role === 'CLASS_TEACHER' || req.user!.role === 'SUBJECT_TEACHER';
-  const allowedStreamIds = isTeacher
-    ? await getTeacherAssignedStreamIds(schoolId, req.user!.role, req.user!.userId, academicYearId)
-    : null;
+  const role = req.user!.role;
+  const teacherId = toObjectId(req.user!.userId, 'user');
 
   let streamName = 'ALL';
   if (streamId) {
     const stream = await Stream.findOne({ _id: streamId, schoolId, gradeId }).select('name').lean();
     if (!stream) throw new AppError(404, 'Stream not found in this grade');
-    if (allowedStreamIds && !allowedStreamIds.some((id) => id.equals(streamId))) {
-      throw new AppError(403, 'You are not assigned to export assessments for this stream');
-    }
     streamName = stream.name;
   }
 
-  const assessments = await Assessment.find({
+  const assessmentFilter: Record<string, unknown> = {
     schoolId,
     academicYearId,
     termName: termRaw as TermName,
     gradeId,
-    ...(streamId ? { streamId } : allowedStreamIds ? { streamId: { $in: allowedStreamIds } } : {}),
-  })
+  };
+
+  if (role === 'SCHOOL_ADMIN' || role === 'DEPUTY_HEAD') {
+    if (streamId) assessmentFilter.streamId = streamId;
+  } else if (role === 'CLASS_TEACHER') {
+    const isFullStreamClassTeacher =
+      streamId &&
+      Boolean(await Stream.exists({ _id: streamId, schoolId, gradeId, classTeacherId: teacherId }));
+    if (isFullStreamClassTeacher) {
+      assessmentFilter.streamId = streamId;
+    } else {
+      const [classStreams, assignments] = await Promise.all([
+        Stream.find({
+          schoolId,
+          gradeId,
+          classTeacherId: teacherId,
+          ...(streamId ? { _id: streamId } : {}),
+        })
+          .select('_id')
+          .lean(),
+        TeacherAssignment.find({
+          schoolId,
+          academicYearId,
+          gradeId,
+          teacherId,
+          ...(streamId ? { streamId } : {}),
+        })
+          .select('streamId learningAreaId')
+          .lean(),
+      ]);
+      const orClauses: Record<string, unknown>[] = [];
+      if (classStreams.length > 0) {
+        orClauses.push({ streamId: { $in: classStreams.map((s) => s._id) } });
+      }
+      for (const a of assignments) {
+        orClauses.push({ streamId: a.streamId, learningAreaId: a.learningAreaId });
+      }
+      if (orClauses.length === 0) {
+        throw new AppError(403, 'You are not assigned to export assessments for this grade or stream');
+      }
+      assessmentFilter.$or = orClauses;
+    }
+  } else if (role === 'SUBJECT_TEACHER') {
+    const assignments = await TeacherAssignment.find({
+      schoolId,
+      academicYearId,
+      gradeId,
+      teacherId,
+      ...(streamId ? { streamId } : {}),
+    })
+      .select('streamId learningAreaId')
+      .lean();
+    if (assignments.length === 0) {
+      throw new AppError(403, 'You are not assigned to export assessments for this grade or stream');
+    }
+    assessmentFilter.$or = assignments.map((a) => ({
+      streamId: a.streamId,
+      learningAreaId: a.learningAreaId,
+    }));
+  } else {
+    throw new AppError(403, 'You do not have permission to export KNEC assessments');
+  }
+
+  const assessments = await Assessment.find(assessmentFilter)
     .populate('studentId', 'upi admissionNumber firstName middleName lastName')
     .populate('gradeId', 'name')
     .populate('streamId', 'name')
     .populate('learningAreaId', 'name code')
-    .sort({ learningAreaId: 1, assessmentType: 1, strandName: 1 })
     .lean();
 
-  const header = [
+  const sortedAssessments = [...assessments].sort((a, b) => {
+    const sA = a.studentId as unknown as { admissionNumber?: string } | null;
+    const sB = b.studentId as unknown as { admissionNumber?: string } | null;
+    const admDiff = compareAdmNo(sA?.admissionNumber, sB?.admissionNumber);
+    if (admDiff !== 0) return admDiff;
+    const laA = a.learningAreaId as unknown as { name?: string } | null;
+    const laB = b.learningAreaId as unknown as { name?: string } | null;
+    const laDiff = (laA?.name ?? '').localeCompare(laB?.name ?? '');
+    if (laDiff !== 0) return laDiff;
+    const typeDiff = a.assessmentType.localeCompare(b.assessmentType);
+    if (typeDiff !== 0) return typeDiff;
+    return (a.strandName ?? '').localeCompare(b.strandName ?? '');
+  });
+
+  const headers = [
     'UPI',
     'Admission Number',
     'Learner Name',
@@ -760,9 +1094,9 @@ export const exportKnecCsv = asyncHandler(async (req: Request, res: Response) =>
     'Rubric (EE/ME/AE/BE)',
     'Points (1-4)',
     'Score (%)',
-  ].join(',');
+  ];
 
-  const lines = assessments.map((a) => {
+  const rows = sortedAssessments.map((a) => {
     const s = a.studentId as unknown as {
       upi?: string;
       admissionNumber: string;
@@ -776,18 +1110,18 @@ export const exportKnecCsv = asyncHandler(async (req: Request, res: Response) =>
     const learnerName = s ? [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ') : '';
 
     return [
-      csvCell(s?.upi ?? ''),
-      csvCell(s?.admissionNumber ?? ''),
-      csvCell(learnerName),
-      csvCell(g?.name ?? ''),
-      csvCell(st?.name ?? ''),
-      csvCell(la?.name ?? ''),
-      csvCell(a.assessmentType),
-      csvCell(a.strandName || 'General'),
-      csvCell(a.rubric),
-      csvCell(a.points),
-      csvCell(a.scorePercentage ?? ''),
-    ].join(',');
+      s?.upi ?? '',
+      s?.admissionNumber ?? '',
+      learnerName,
+      g?.name ?? '',
+      st?.name ?? '',
+      la?.name ?? '',
+      a.assessmentType,
+      a.strandName || 'General',
+      a.rubric,
+      a.points,
+      a.scorePercentage ?? '',
+    ];
   });
 
   const safeFile = `KNEC-CBA-${year.name}-${termRaw}-${grade.name}-${streamName}`
@@ -796,7 +1130,7 @@ export const exportKnecCsv = asyncHandler(async (req: Request, res: Response) =>
 
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${safeFile}.csv"`);
-  res.send(`\uFEFF${[header, ...lines].join('\r\n')}`);
+  res.send(buildCsvWithBom(headers, rows));
 });
 
 // ------------------------------------------------------------------ Portfolios
@@ -817,19 +1151,23 @@ const populatePortfolio = (q: ReturnType<typeof PortfolioItem.findOne>) =>
 
 export const listPortfolios = asyncHandler(async (req: Request, res: Response) => {
   const schoolId = getSchoolId(req);
+  const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+  const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit ?? '24'), 10) || 24));
+  const skip = (page - 1) * limit;
+  const emptyPagination = { page, limit, total: 0, totalPages: 1 };
   const filter: Record<string, unknown> = { schoolId };
 
   if (req.user!.role === 'PARENT') {
     const childIds = await getParentStudentIds(schoolId, req.user!.userId);
     if (childIds.length === 0) {
-      res.json({ success: true, data: { items: [] } });
+      res.json({ success: true, data: { items: [], pagination: emptyPagination } });
       return;
     }
     if (typeof req.query.studentId === 'string' && req.query.studentId !== '') {
       const requested = toObjectId(req.query.studentId, 'student');
       const allowed = childIds.filter((id) => id.equals(requested));
       if (allowed.length === 0) {
-        res.json({ success: true, data: { items: [] } });
+        res.json({ success: true, data: { items: [], pagination: emptyPagination } });
         return;
       }
       filter.studentId = { $in: allowed };
@@ -863,7 +1201,7 @@ export const listPortfolios = asyncHandler(async (req: Request, res: Response) =
       filter.studentId = requested;
     } else {
       if (allowedStudentIds.length === 0) {
-        res.json({ success: true, data: { items: [] } });
+        res.json({ success: true, data: { items: [], pagination: emptyPagination } });
         return;
       }
       filter.studentId = { $in: allowedStudentIds };
@@ -883,22 +1221,38 @@ export const listPortfolios = asyncHandler(async (req: Request, res: Response) =
     filter.termName = req.query.termName;
   }
 
-  const items = await PortfolioItem.find(filter)
-    .populate({
-      path: 'studentId',
-      select: 'firstName middleName lastName admissionNumber currentGradeId currentStreamId',
-      populate: [
-        { path: 'currentGradeId', select: 'name' },
-        { path: 'currentStreamId', select: 'name' },
-      ],
-    })
-    .populate('learningAreaId', 'name code level')
-    .populate('academicYearId', 'name')
-    .populate('uploadedBy', 'firstName lastName role')
-    .sort({ createdAt: -1 })
-    .lean();
+  const [items, total] = await Promise.all([
+    PortfolioItem.find(filter)
+      .populate({
+        path: 'studentId',
+        select: 'firstName middleName lastName admissionNumber currentGradeId currentStreamId',
+        populate: [
+          { path: 'currentGradeId', select: 'name' },
+          { path: 'currentStreamId', select: 'name' },
+        ],
+      })
+      .populate('learningAreaId', 'name code level')
+      .populate('academicYearId', 'name')
+      .populate('uploadedBy', 'firstName lastName role')
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    PortfolioItem.countDocuments(filter),
+  ]);
 
-  res.json({ success: true, data: { items } });
+  res.json({
+    success: true,
+    data: {
+      items,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    },
+  });
 });
 
 export const createPortfolio = asyncHandler(async (req: Request, res: Response) => {
@@ -911,10 +1265,13 @@ export const createPortfolio = asyncHandler(async (req: Request, res: Response) 
 
   const [student, learningArea] = await Promise.all([
     Student.findOne({ _id: studentId, schoolId }).select('_id currentStreamId currentGradeId').lean(),
-    LearningArea.findOne({ _id: learningAreaId, schoolId }).select('_id level').lean(),
+    LearningArea.findOne({ _id: learningAreaId, schoolId }).select('_id level name strands').lean(),
   ]);
   if (!student) throw new AppError(404, 'Student not found');
   if (!learningArea) throw new AppError(404, 'Learning area not found');
+  if (input.strandName && !learningArea.strands.some((s) => s.name === input.strandName)) {
+    throw new AppError(400, `Strand "${input.strandName}" does not exist under ${learningArea.name}`);
+  }
 
   await assertTeacherScope(req, {
     schoolId,

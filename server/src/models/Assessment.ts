@@ -73,5 +73,6 @@ assessmentSchema.index(
   { unique: true },
 );
 assessmentSchema.index({ schoolId: 1, academicYearId: 1, termName: 1, streamId: 1, learningAreaId: 1 });
+assessmentSchema.index({ schoolId: 1, academicYearId: 1, termName: 1, gradeId: 1, streamId: 1 });
 
 export const Assessment = model<IAssessment>('Assessment', assessmentSchema);

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useState } from 'react';
-import { ExternalLink, FolderOpen, Loader2, Plus, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ExternalLink, FolderOpen, Loader2, Plus, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -20,6 +20,8 @@ import type {
 import { PortfolioDialog } from './PortfolioDialog';
 import { RUBRIC_BADGE_STYLES } from './rubricStyles';
 
+const isSafeHttpUrl = (url?: string) => Boolean(url && /^https?:\/\//i.test(url.trim()));
+
 export function PortfoliosTab({
   role,
   userId,
@@ -33,6 +35,7 @@ export function PortfoliosTab({
 }) {
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [laFilter, setLaFilter] = useState('ALL');
+  const [page, setPage] = useState(1);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [toDelete, setToDelete] = useState<PortfolioItem | null>(null);
 
@@ -41,12 +44,15 @@ export function PortfoliosTab({
       assessmentsApi.listPortfolios({
         studentId: selectedStudent?._id,
         learningAreaId: laFilter === 'ALL' ? undefined : laFilter,
+        page,
+        limit: 24,
       }),
-    [selectedStudent, laFilter],
+    [selectedStudent, laFilter, page],
   );
-  const { data: items, loading, error, reload } = useAsync(itemsFetcher);
+  const { data, loading, error, reload } = useAsync(itemsFetcher);
 
-  const list = items ?? [];
+  const list = data?.items ?? [];
+  const pagination = data?.pagination ?? { page: 1, limit: 24, total: 0, totalPages: 1 };
   const isAdminOrDeputy = role === 'SCHOOL_ADMIN' || role === 'DEPUTY_HEAD';
 
   return (
@@ -57,14 +63,20 @@ export function PortfoliosTab({
             <StudentSearchPicker
               allowAll
               value={selectedStudent}
-              onSelect={setSelectedStudent}
+              onSelect={(s) => {
+                setSelectedStudent(s);
+                setPage(1);
+              }}
               placeholder="All learners (search)…"
             />
           </div>
           <div className="w-56">
             <SimpleSelect
               value={laFilter}
-              onValueChange={setLaFilter}
+              onValueChange={(v) => {
+                setLaFilter(v);
+                setPage(1);
+              }}
               options={[
                 { value: 'ALL', label: 'All learning areas' },
                 ...learningAreas.map((la) => ({ value: la._id, label: `${la.name} (${la.code})` })),
@@ -80,7 +92,7 @@ export function PortfoliosTab({
 
       <ErrorAlert message={error} />
 
-      {loading && !items ? (
+      {loading && !data ? (
         <div className="flex items-center justify-center gap-2 py-16 text-sm text-slate-500">
           <Loader2 className="size-4 animate-spin" /> Loading portfolio items…
         </div>
@@ -134,7 +146,7 @@ export function PortfoliosTab({
                 <div className="mt-auto flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
                   <span className="text-[11px] text-slate-400">{formatDate(item.createdAt)}</span>
                   <div className="flex items-center gap-1">
-                    {item.evidenceUrl && (
+                    {isSafeHttpUrl(item.evidenceUrl) && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -161,6 +173,33 @@ export function PortfoliosTab({
               </Card>
             );
           })}
+        </div>
+      )}
+
+      {pagination.totalPages > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
+          <span>
+            Page <strong>{pagination.page}</strong> of <strong>{pagination.totalPages}</strong> (
+            {pagination.total} item{pagination.total === 1 ? '' : 's'})
+          </span>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={pagination.page <= 1 || loading}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              <ChevronLeft className="size-4" /> Previous
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={pagination.page >= pagination.totalPages || loading}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Next <ChevronRight className="size-4" />
+            </Button>
+          </div>
         </div>
       )}
 
