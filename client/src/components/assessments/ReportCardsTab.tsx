@@ -277,7 +277,7 @@ export function ReportCardsTab({
                       )}
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button variant="outline" size="sm" className="h-8 gap-1" render={<Link href={href} />}>
+                      <Button variant="outline" size="sm" className="h-8 gap-1" nativeButton={false} render={<Link href={href} />}>
                         <FileText className="size-3.5 text-primary" /> View / Print Report Card
                       </Button>
                     </TableCell>

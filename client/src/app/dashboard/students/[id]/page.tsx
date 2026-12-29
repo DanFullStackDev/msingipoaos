@@ -89,7 +89,7 @@ function StudentProfileContent() {
   if (error || !data?.student) {
     return (
       <div className="mx-auto max-w-4xl space-y-4">
-        <Button variant="ghost" size="sm" render={<Link href="/dashboard/students" />}>
+        <Button variant="ghost" size="sm" nativeButton={false} render={<Link href="/dashboard/students" />}>
           <ArrowLeft className="size-4" /> Back to Students
         </Button>
         <ErrorAlert message={error ?? 'Student not found.'} />
@@ -104,7 +104,7 @@ function StudentProfileContent() {
   return (
     <div className="mx-auto max-w-5xl space-y-6">
       <div className="flex items-center justify-between gap-2">
-        <Button variant="ghost" size="sm" render={<Link href="/dashboard/students" />}>
+        <Button variant="ghost" size="sm" nativeButton={false} render={<Link href="/dashboard/students" />}>
           <ArrowLeft className="size-4" /> Back to Students
         </Button>
         {canWrite && (

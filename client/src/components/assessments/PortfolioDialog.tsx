@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { ErrorAlert, FieldError, SimpleSelect } from '@/components/academics/shared';
+import { StudentSearchPicker } from '@/components/students/StudentSearchPicker';
 import { assessmentsApi, getErrorMessage } from '@/lib/api';
 import {
   CBE_RUBRICS,
@@ -34,14 +35,12 @@ export function PortfolioDialog({
   open,
   onOpenChange,
   years,
-  students,
   learningAreas,
   onCreated,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   years: AcademicYear[];
-  students: Student[];
   learningAreas: LearningArea[];
   onCreated: () => void;
 }) {
@@ -51,7 +50,6 @@ export function PortfolioDialog({
         {open && (
           <PortfolioForm
             years={years}
-            students={students}
             learningAreas={learningAreas}
             onClose={() => onOpenChange(false)}
             onCreated={onCreated}
@@ -64,13 +62,11 @@ export function PortfolioDialog({
 
 function PortfolioForm({
   years,
-  students,
   learningAreas,
   onClose,
   onCreated,
 }: {
   years: AcademicYear[];
-  students: Student[];
   learningAreas: LearningArea[];
   onClose: () => void;
   onCreated: () => void;
@@ -78,7 +74,7 @@ function PortfolioForm({
   const activeYear = years.find((y) => y.isCurrent) ?? years[0];
   const activeTerm = activeYear?.terms.find((t) => t.isCurrent)?.name ?? 'Term 1';
 
-  const [studentId, setStudentId] = useState('');
+  const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [yearId, setYearId] = useState(activeYear?._id ?? '');
   const [termName, setTermName] = useState<string>(activeTerm);
   const [learningAreaId, setLearningAreaId] = useState('');
@@ -91,7 +87,7 @@ function PortfolioForm({
   const [serverError, setServerError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const selectedStudent = students.find((s) => s._id === studentId) ?? null;
+  const studentId = selectedStudent?._id ?? '';
   const studentLevel = selectedStudent?.currentGradeId?.level;
   const filteredLas = studentLevel
     ? learningAreas.filter((la) => la.level === studentLevel)
@@ -148,19 +144,16 @@ function PortfolioForm({
         <ErrorAlert message={serverError} />
 
         <div className="space-y-1.5">
-          <Label>Learner *</Label>
-          <SimpleSelect
-            value={studentId}
-            onValueChange={(v) => {
-              setStudentId(v);
+          <Label htmlFor="pf-student-search">Learner *</Label>
+          <StudentSearchPicker
+            id="pf-student-search"
+            value={selectedStudent}
+            onSelect={(s) => {
+              setSelectedStudent(s);
               setLearningAreaId('');
               setStrandChoice(NONE);
             }}
-            placeholder="Select learner"
-            options={students.map((s) => ({
-              value: s._id,
-              label: `${s.firstName} ${s.lastName} (${s.admissionNumber}${s.currentGradeId?.name ? ` · ${s.currentGradeId.name}` : ''})`,
-            }))}
+            placeholder="Search learner by name, adm no, or UPI…"
           />
           <FieldError message={errors.studentId} />
         </div>

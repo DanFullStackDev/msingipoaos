@@ -35,7 +35,7 @@ export function YearDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   year: AcademicYear | null;
-  onSaved: () => void;
+  onSaved: (saved: AcademicYear) => void;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -53,7 +53,7 @@ function YearForm({
 }: {
   year: AcademicYear | null;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (saved: AcademicYear) => void;
 }) {
   const [name, setName] = useState(() => year?.name ?? String(new Date().getFullYear()));
   const [terms, setTerms] = useState<TermDraft[]>(() =>
@@ -64,12 +64,27 @@ function YearForm({
         })
       : defaultTerms(new Date().getFullYear()),
   );
+  const [datesEdited, setDatesEdited] = useState(Boolean(year));
+  const [setAsActive, setSetAsActive] = useState(!year);
   const [errors, setErrors] = useState<{ name?: string; terms: (string | undefined)[] }>({ terms: [] });
   const [serverError, setServerError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const setTerm = (i: number, patch: Partial<TermDraft>) =>
+  function handleNameChange(nextName: string) {
+    setName(nextName);
+    if (!year && !datesEdited) {
+      const match = nextName.match(/\b(20\d{2})\b/);
+      if (match) {
+        const parsedYear = Number(match[1]);
+        setTerms(defaultTerms(parsedYear));
+      }
+    }
+  }
+
+  const setTerm = (i: number, patch: Partial<TermDraft>) => {
+    setDatesEdited(true);
     setTerms((prev) => prev.map((t, idx) => (idx === i ? { ...t, ...patch } : t)));
+  };
 
   function validate() {
     const next: { name?: string; terms: (string | undefined)[] } = { terms: [] };
@@ -91,10 +106,10 @@ function YearForm({
     if (!validate()) return;
     setSaving(true);
     try {
-      const payload = { name: name.trim(), terms };
-      if (year) await academicsApi.updateYear(year._id, payload);
-      else await academicsApi.createYear(payload);
-      onSaved();
+      const saved = year
+        ? await academicsApi.updateYear(year._id, { name: name.trim(), terms })
+        : await academicsApi.createYear({ name: name.trim(), terms, setAsActive });
+      onSaved(saved);
       onClose();
     } catch (err) {
       setServerError(getErrorMessage(err));
@@ -114,7 +129,13 @@ function YearForm({
 
         <div className="space-y-1.5">
           <Label htmlFor="year-name">Year name</Label>
-          <Input id="year-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="2026" className="h-10" />
+          <Input
+            id="year-name"
+            value={name}
+            onChange={(e) => handleNameChange(e.target.value)}
+            placeholder="2026"
+            className="h-10"
+          />
           <FieldError message={errors.name} />
         </div>
 
@@ -124,16 +145,46 @@ function YearForm({
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor={`start-${i}`}>Start date</Label>
-                <Input id={`start-${i}`} type="date" value={t.startDate} onChange={(e) => setTerm(i, { startDate: e.target.value })} className="h-10" />
+                <Input
+                  id={`start-${i}`}
+                  type="date"
+                  value={t.startDate}
+                  onChange={(e) => setTerm(i, { startDate: e.target.value })}
+                  className="h-10"
+                />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor={`end-${i}`}>End date</Label>
-                <Input id={`end-${i}`} type="date" value={t.endDate} onChange={(e) => setTerm(i, { endDate: e.target.value })} className="h-10" />
+                <Input
+                  id={`end-${i}`}
+                  type="date"
+                  value={t.endDate}
+                  onChange={(e) => setTerm(i, { endDate: e.target.value })}
+                  className="h-10"
+                />
               </div>
             </div>
             <FieldError message={errors.terms[i]} />
           </fieldset>
         ))}
+
+        {!year && (
+          <label
+            className={`flex h-11 cursor-pointer items-center gap-2.5 rounded-lg border px-3 text-sm transition-colors ${
+              setAsActive
+                ? 'border-emerald-500 bg-emerald-50 text-emerald-900'
+                : 'border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <input
+              type="checkbox"
+              className="size-4 accent-emerald-500"
+              checked={setAsActive}
+              onChange={(e) => setSetAsActive(e.target.checked)}
+            />
+            <span className="font-medium">Set as active academic year immediately</span>
+          </label>
+        )}
 
         <DialogFooter>
           <Button type="button" variant="outline" onClick={onClose} disabled={saving}>

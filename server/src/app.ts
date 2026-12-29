@@ -25,6 +25,7 @@ export function createApp() {
     cors({
       origin: env.CLIENT_URL.split(',').map((s) => s.trim()),
       credentials: true,
+      exposedHeaders: ['Content-Disposition'],
     }),
   );
   // Raw body parser for Paystack webhook MUST come BEFORE express.json().

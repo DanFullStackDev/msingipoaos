@@ -131,7 +131,7 @@ function SuperAdminOverview({ data }: { data: Extract<DashboardOverview, { role:
           <h3 className="flex items-center gap-2 font-semibold text-slate-900">
             <Building2 className="size-4 text-primary" /> Recently Onboarded Schools
           </h3>
-          <Button size="sm" variant="outline" render={<Link href="/dashboard/schools" />}>
+          <Button size="sm" variant="outline" nativeButton={false} render={<Link href="/dashboard/schools" />}>
             Manage Schools <ArrowRight className="size-3.5" />
           </Button>
         </div>
@@ -264,17 +264,17 @@ function AdminOverview({
 
       {/* Quick Actions */}
       <div className="flex flex-wrap gap-2">
-        <Button className="h-10 font-semibold" render={<Link href="/dashboard/attendance" />}>
+        <Button className="h-10 font-semibold" nativeButton={false} render={<Link href="/dashboard/attendance" />}>
           <CalendarCheck2 className="size-4" /> Mark Attendance
         </Button>
-        <Button variant="outline" className="h-10 bg-white" render={<Link href="/dashboard/assessments" />}>
+        <Button variant="outline" className="h-10 bg-white" nativeButton={false} render={<Link href="/dashboard/assessments" />}>
           <ClipboardCheck className="size-4 text-primary" /> Enter CBE Rubrics
         </Button>
-        <Button variant="outline" className="h-10 bg-white" render={<Link href="/dashboard/students" />}>
+        <Button variant="outline" className="h-10 bg-white" nativeButton={false} render={<Link href="/dashboard/students" />}>
           <Users className="size-4 text-primary" /> Admit Student
         </Button>
         {data.role === 'SCHOOL_ADMIN' && (
-          <Button variant="outline" className="h-10 bg-white" render={<Link href="/dashboard/finance" />}>
+          <Button variant="outline" className="h-10 bg-white" nativeButton={false} render={<Link href="/dashboard/finance" />}>
             <Wallet className="size-4 text-primary" /> Record Payment
           </Button>
         )}
@@ -368,7 +368,7 @@ function BursarOverview({ data }: { data: Extract<DashboardOverview, { role: 'BU
       </div>
 
       <div className="flex flex-wrap gap-2">
-        <Button className="h-10 font-semibold" render={<Link href="/dashboard/finance" />}>
+        <Button className="h-10 font-semibold" nativeButton={false} render={<Link href="/dashboard/finance" />}>
           <Wallet className="size-4" /> Open Finance Engine
         </Button>
       </div>
@@ -441,10 +441,10 @@ function TeacherOverview({
       </div>
 
       <div className="flex flex-wrap gap-2">
-        <Button className="h-10 font-semibold" render={<Link href="/dashboard/attendance" />}>
+        <Button className="h-10 font-semibold" nativeButton={false} render={<Link href="/dashboard/attendance" />}>
           <CalendarCheck2 className="size-4" /> Mark Attendance
         </Button>
-        <Button variant="outline" className="h-10 bg-white" render={<Link href="/dashboard/assessments" />}>
+        <Button variant="outline" className="h-10 bg-white" nativeButton={false} render={<Link href="/dashboard/assessments" />}>
           <ClipboardCheck className="size-4 text-primary" /> Enter CBE Rubrics
         </Button>
       </div>
@@ -548,13 +548,13 @@ function ParentOverview({ data }: { data: Extract<DashboardOverview, { role: 'PA
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <Button size="sm" className="h-9 font-semibold" render={<Link href="/dashboard/finance" />}>
+                  <Button size="sm" className="h-9 font-semibold" nativeButton={false} render={<Link href="/dashboard/finance" />}>
                     <Wallet className="size-3.5" /> Fee Statement / Pay
                   </Button>
-                  <Button variant="outline" size="sm" className="h-9" render={<Link href="/dashboard/assessments" />}>
+                  <Button variant="outline" size="sm" className="h-9" nativeButton={false} render={<Link href="/dashboard/assessments" />}>
                     <ClipboardCheck className="size-3.5 text-primary" /> CBE Reports
                   </Button>
-                  <Button variant="outline" size="sm" className="h-9" render={<Link href="/dashboard/attendance" />}>
+                  <Button variant="outline" size="sm" className="h-9" nativeButton={false} render={<Link href="/dashboard/attendance" />}>
                     <CalendarCheck2 className="size-3.5 text-primary" /> Attendance
                   </Button>
                 </div>

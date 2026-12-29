@@ -8,8 +8,9 @@ import { toObjectId } from './tenant';
 /**
  * Returns the distinct stream ObjectIds assigned to a teacher for the given academic year
  * (falling back to the school's active academic year when `academicYearId` is omitted).
- * - CLASS_TEACHER: streams where they are `classTeacherId` UNION `TeacherAssignment` streams.
- * - SUBJECT_TEACHER: streams from `TeacherAssignment` only.
+ * - CLASS_TEACHER & SUBJECT_TEACHER: streams where they are `classTeacherId` (class tutor)
+ *   UNION `TeacherAssignment` streams.
+ * - Subject-specific writes (assessments & LESSON attendance) remain gated by `TeacherAssignment`.
  * - All other non-admin roles: empty array.
  */
 export async function getTeacherAssignedStreamIds(
@@ -30,9 +31,7 @@ export async function getTeacherAssignedStreamIds(
   }
 
   const [classStreams, assignments] = await Promise.all([
-    role === 'CLASS_TEACHER'
-      ? Stream.find({ schoolId, classTeacherId: teacherId }).select('_id').lean()
-      : Promise.resolve([]),
+    Stream.find({ schoolId, classTeacherId: teacherId }).select('_id').lean(),
     yearId
       ? TeacherAssignment.find({ schoolId, academicYearId: yearId, teacherId }).select('streamId').lean()
       : Promise.resolve([]),

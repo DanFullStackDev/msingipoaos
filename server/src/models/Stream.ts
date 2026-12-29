@@ -26,5 +26,6 @@ streamSchema.index(
   { schoolId: 1, gradeId: 1, name: 1 },
   { unique: true, collation: { locale: 'en', strength: 2 } },
 );
+streamSchema.index({ schoolId: 1, classTeacherId: 1 });
 
 export const Stream = model<IStream>('Stream', streamSchema);

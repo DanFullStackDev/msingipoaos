@@ -169,6 +169,7 @@ function ReportCardContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const token = useAuthStore((s) => s.token);
+  const userId = useAuthStore((s) => s.user?.id);
   const role = useAuthStore((s) => s.user?.role);
 
   const studentId = params?.studentId ?? '';
@@ -201,7 +202,7 @@ function ReportCardContent() {
   if (error || !report) {
     return (
       <div className="mx-auto max-w-3xl space-y-4">
-        <Button variant="ghost" size="sm" render={<Link href="/dashboard/assessments" />}>
+        <Button variant="ghost" size="sm" nativeButton={false} render={<Link href="/dashboard/assessments" />}>
           <ArrowLeft className="size-4" /> Back to Assessments
         </Button>
         <ErrorAlert message={error ?? 'Report card not found.'} />
@@ -215,12 +216,14 @@ function ReportCardContent() {
     .join(' ');
   const classTeacher = student.currentStreamId?.classTeacherId;
   const canEditRemarks =
-    role === 'SCHOOL_ADMIN' || role === 'DEPUTY_HEAD' || role === 'CLASS_TEACHER';
+    role === 'SCHOOL_ADMIN' ||
+    role === 'DEPUTY_HEAD' ||
+    (Boolean(classTeacher?._id) && classTeacher?._id === userId);
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       <div className="no-print flex flex-wrap items-center justify-between gap-2">
-        <Button variant="ghost" size="sm" render={<Link href="/dashboard/assessments" />}>
+        <Button variant="ghost" size="sm" nativeButton={false} render={<Link href="/dashboard/assessments" />}>
           <ArrowLeft className="size-4" /> Back to Assessments
         </Button>
         <div className="flex items-center gap-2">

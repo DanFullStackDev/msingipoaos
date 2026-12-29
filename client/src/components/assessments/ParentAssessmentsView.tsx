@@ -93,7 +93,7 @@ export function ParentAssessmentsView() {
                     {rep.academicYearId?.name ?? ''} · {rep.termName}
                   </p>
 
-                  <Button className="mt-auto h-10 w-full font-semibold" render={<Link href={href} />}>
+                  <Button className="mt-auto h-10 w-full font-semibold" nativeButton={false} render={<Link href={href} />}>
                     <Printer className="size-4" /> View / Print Report Card
                   </Button>
                 </Card>
@@ -155,6 +155,7 @@ export function ParentAssessmentsView() {
                         variant="outline"
                         size="sm"
                         className="h-8 gap-1"
+                        nativeButton={false}
                         render={<a href={item.evidenceUrl} target="_blank" rel="noopener noreferrer" />}
                       >
                         <ExternalLink className="size-3.5 text-primary" /> Open Evidence

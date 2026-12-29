@@ -43,6 +43,7 @@ const termsInput = z
 export const createYearSchema = z.object({
   name: trimmed('Year name', 30),
   terms: termsInput,
+  setAsActive: z.boolean().optional().default(false),
 });
 
 export const updateYearSchema = z

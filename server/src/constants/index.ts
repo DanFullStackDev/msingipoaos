@@ -69,7 +69,12 @@ export const ASSESSMENT_ACCESS_ROLES: Role[] = [
   'SUBJECT_TEACHER',
   'PARENT',
 ];
-export const REPORT_REMARK_ROLES: Role[] = ['SCHOOL_ADMIN', 'DEPUTY_HEAD', 'CLASS_TEACHER'];
+export const REPORT_REMARK_ROLES: Role[] = [
+  'SCHOOL_ADMIN',
+  'DEPUTY_HEAD',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+];
 
 export const ATTENDANCE_SESSIONS = ['DAILY', 'LESSON'] as const;
 export type AttendanceSession = (typeof ATTENDANCE_SESSIONS)[number];

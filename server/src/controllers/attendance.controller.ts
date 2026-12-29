@@ -86,9 +86,9 @@ async function assertAttendanceScope(
 
   const teacherId = toObjectId(req.user!.userId, 'user');
 
-  // Strict DAILY scope: only the stream's assigned Class Teacher (plus Admin/Deputy) may mark daily roll call.
+  // Strict DAILY scope: only the stream's assigned classTeacherId (CLASS_TEACHER or SUBJECT_TEACHER tutor) plus Admin/Deputy may mark daily roll call.
   if (ctx.session === 'DAILY') {
-    if (role === 'CLASS_TEACHER') {
+    if (role === 'CLASS_TEACHER' || role === 'SUBJECT_TEACHER') {
       const isClassTeacher = await Stream.exists({
         _id: ctx.streamId,
         schoolId: ctx.schoolId,

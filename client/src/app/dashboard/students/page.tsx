@@ -400,6 +400,7 @@ export default function StudentsPage() {
                         variant="ghost"
                         size="icon-sm"
                         aria-label={`View ${fullName(s)}`}
+                        nativeButton={false}
                         render={<Link href={`/dashboard/students/${s._id}`} />}
                       >
                         <Eye className="size-4" />

@@ -7,9 +7,11 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { useAsync } from '@/hooks/useAsync';
 import { academicsApi } from '@/lib/api';
+import { useAuthStore } from '@/store/authStore';
 import {
   CURRICULUM_LEVELS,
   CURRICULUM_LEVEL_LABELS,
+  SCHOOL_LEVEL_TO_CURRICULUM_LEVELS,
   type CurriculumLevel,
   type LearningArea,
 } from '@/types';
@@ -19,8 +21,26 @@ import { StrandsSheet } from './StrandsSheet';
 
 type LevelFilter = 'ALL' | CurriculumLevel;
 
-export function LearningAreasTab({ canWrite }: { canWrite: boolean }) {
-  const fetcher = useCallback(() => academicsApi.listLearningAreas(), []);
+export function LearningAreasTab({
+  canWrite,
+  canDelete,
+  refreshToken = 0,
+}: {
+  canWrite: boolean;
+  canDelete: boolean;
+  refreshToken?: number;
+}) {
+  const levelsOffered = useAuthStore((s) => s.school?.levelsOffered);
+  const offeredLevels: CurriculumLevel[] = levelsOffered?.length
+    ? CURRICULUM_LEVELS.filter((lvl) =>
+        levelsOffered.flatMap((sl) => SCHOOL_LEVEL_TO_CURRICULUM_LEVELS[sl]).includes(lvl),
+      )
+    : CURRICULUM_LEVELS;
+
+  const fetcher = useCallback(() => {
+    void refreshToken;
+    return academicsApi.listLearningAreas();
+  }, [refreshToken]);
   const { data: learningAreas, loading, error, reload, setData } = useAsync(fetcher);
 
   const [levelFilter, setLevelFilter] = useState<LevelFilter>('ALL');
@@ -60,7 +80,7 @@ export function LearningAreasTab({ canWrite }: { canWrite: boolean }) {
 
       {/* Level filter bar */}
       <div className="flex flex-wrap gap-2">
-        {(['ALL', ...CURRICULUM_LEVELS] as LevelFilter[]).map((filter) => {
+        {(['ALL', ...offeredLevels] as LevelFilter[]).map((filter) => {
           const active = levelFilter === filter;
           const label = filter === 'ALL' ? 'All Levels' : CURRICULUM_LEVEL_LABELS[filter];
           const count = countFor(filter);
@@ -150,15 +170,17 @@ export function LearningAreasTab({ canWrite }: { canWrite: boolean }) {
                       >
                         <Pencil className="size-4" />
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Delete ${la.name}`}
-                        className="text-red-600 hover:text-red-700"
-                        onClick={() => setToDelete(la)}
-                      >
-                        <Trash2 className="size-4" />
-                      </Button>
+                      {canDelete && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`Delete ${la.name}`}
+                          className="text-red-600 hover:text-red-700"
+                          onClick={() => setToDelete(la)}
+                        >
+                          <Trash2 className="size-4" />
+                        </Button>
+                      )}
                     </div>
                   )}
                 </div>

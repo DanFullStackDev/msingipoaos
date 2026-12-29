@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useState } from 'react';
-import { CheckCircle2, Loader2, Pencil, Plus, Sparkles, Trash2, User, Users } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, Pencil, Plus, Sparkles, Trash2, User, Users } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -39,7 +39,17 @@ function SeedButton({
   );
 }
 
-export function GradesStreamsTab({ canWrite, canSeed }: { canWrite: boolean; canSeed: boolean }) {
+export function GradesStreamsTab({
+  canWrite,
+  canSeed,
+  canDelete,
+  onSeeded,
+}: {
+  canWrite: boolean;
+  canSeed: boolean;
+  canDelete: boolean;
+  onSeeded: () => void;
+}) {
   const fetcher = useCallback(async () => {
     const [grades, streams, teachers] = await Promise.all([
       academicsApi.listGrades(),
@@ -51,6 +61,7 @@ export function GradesStreamsTab({ canWrite, canSeed }: { canWrite: boolean; can
   const { data, loading, error, reload } = useAsync(fetcher);
 
   const [seeding, setSeeding] = useState(false);
+  const [creatingMainGradeId, setCreatingMainGradeId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ open: boolean; stream: Stream | null; gradeId?: string }>({
@@ -72,10 +83,25 @@ export function GradesStreamsTab({ canWrite, canSeed }: { canWrite: boolean; can
           : `Added ${grades.created} grade${grades.created === 1 ? '' : 's'} and ${learningAreas.created} learning area${learningAreas.created === 1 ? '' : 's'}.`,
       );
       reload();
+      onSeeded();
     } catch (err) {
       setActionError(getErrorMessage(err));
     } finally {
       setSeeding(false);
+    }
+  }
+
+  async function quickCreateMainStream(grade: Grade) {
+    setCreatingMainGradeId(grade._id);
+    setActionError(null);
+    try {
+      await academicsApi.createStream({ gradeId: grade._id, name: 'Main', capacity: 40 });
+      setNotice(`Created "${grade.name} Main" stream.`);
+      reload();
+    } catch (err) {
+      setActionError(getErrorMessage(err));
+    } finally {
+      setCreatingMainGradeId(null);
     }
   }
 
@@ -168,55 +194,91 @@ export function GradesStreamsTab({ canWrite, canSeed }: { canWrite: boolean; can
                           </div>
 
                           {gStreams.length === 0 ? (
-                            <p className="text-xs text-slate-400">No streams — treated as a single class.</p>
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
+                              <span className="inline-flex items-center gap-1.5">
+                                <AlertTriangle className="size-3.5 shrink-0 text-amber-600" />
+                                No streams yet — add at least one stream before admitting learners.
+                              </span>
+                              {canWrite && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 border-amber-300 bg-white text-xs text-amber-900 hover:bg-amber-100"
+                                  disabled={creatingMainGradeId === grade._id}
+                                  onClick={() => void quickCreateMainStream(grade)}
+                                >
+                                  {creatingMainGradeId === grade._id && <Loader2 className="size-3 animate-spin" />}
+                                  + Create &apos;Main&apos; stream
+                                </Button>
+                              )}
+                            </div>
                           ) : (
                             <ul className="space-y-1.5">
-                              {gStreams.map((s) => (
-                                <li
-                                  key={s._id}
-                                  className="flex items-center gap-3 rounded-lg border border-slate-200 px-3 py-2"
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <p className="text-sm font-medium text-slate-900">
-                                      {grade.name} {s.name}
-                                    </p>
-                                    <p className="flex flex-wrap items-center gap-x-3 text-xs text-slate-500">
-                                      <span className="inline-flex items-center gap-1">
-                                        <User className="size-3" />
-                                        {s.classTeacher ? (
-                                          `${s.classTeacher.firstName} ${s.classTeacher.lastName}`
-                                        ) : (
-                                          <span className="text-amber-600">No class teacher</span>
-                                        )}
-                                      </span>
-                                      <span className="inline-flex items-center gap-1">
-                                        <Users className="size-3" /> Capacity {s.capacity}
-                                      </span>
-                                    </p>
-                                  </div>
-                                  {canWrite && (
-                                    <div className="flex shrink-0">
-                                      <Button
-                                        variant="ghost"
-                                        size="icon-sm"
-                                        aria-label={`Edit ${s.name}`}
-                                        onClick={() => setDialog({ open: true, stream: s })}
-                                      >
-                                        <Pencil className="size-4" />
-                                      </Button>
-                                      <Button
-                                        variant="ghost"
-                                        size="icon-sm"
-                                        aria-label={`Delete ${s.name}`}
-                                        className="text-red-600 hover:text-red-700"
-                                        onClick={() => setToDelete(s)}
-                                      >
-                                        <Trash2 className="size-4" />
-                                      </Button>
+                              {gStreams.map((s) => {
+                                const count = s.activeStudentCount ?? 0;
+                                const ratio = s.capacity > 0 ? count / s.capacity : 0;
+                                const occupancyColor =
+                                  ratio >= 1
+                                    ? 'text-red-700 font-semibold'
+                                    : ratio >= 0.9
+                                      ? 'text-amber-700 font-medium'
+                                      : 'text-slate-600';
+                                return (
+                                  <li
+                                    key={s._id}
+                                    className="flex items-center gap-3 rounded-lg border border-slate-200 px-3 py-2"
+                                  >
+                                    <div className="min-w-0 flex-1">
+                                      <p className="text-sm font-medium text-slate-900">
+                                        {grade.name} {s.name}
+                                      </p>
+                                      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                                        <span className="inline-flex items-center gap-1">
+                                          <User className="size-3" />
+                                          {s.classTeacher ? (
+                                            <>
+                                              {s.classTeacher.firstName} {s.classTeacher.lastName}
+                                              {s.classTeacher.isActive === false && (
+                                                <Badge className="bg-amber-100 px-1.5 py-0 text-[10px] text-amber-800 ring-1 ring-amber-300">
+                                                  Inactive
+                                                </Badge>
+                                              )}
+                                            </>
+                                          ) : (
+                                            <span className="text-amber-600">No class teacher</span>
+                                          )}
+                                        </span>
+                                        <span className={`inline-flex items-center gap-1 ${occupancyColor}`}>
+                                          <Users className="size-3" /> {count} / {s.capacity} learners
+                                        </span>
+                                      </p>
                                     </div>
-                                  )}
-                                </li>
-                              ))}
+                                    {canWrite && (
+                                      <div className="flex shrink-0">
+                                        <Button
+                                          variant="ghost"
+                                          size="icon-sm"
+                                          aria-label={`Edit ${s.name}`}
+                                          onClick={() => setDialog({ open: true, stream: s })}
+                                        >
+                                          <Pencil className="size-4" />
+                                        </Button>
+                                        {canDelete && (
+                                          <Button
+                                            variant="ghost"
+                                            size="icon-sm"
+                                            aria-label={`Delete ${s.name}`}
+                                            className="text-red-600 hover:text-red-700"
+                                            onClick={() => setToDelete(s)}
+                                          >
+                                            <Trash2 className="size-4" />
+                                          </Button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </li>
+                                );
+                              })}
                             </ul>
                           )}
                         </li>
@@ -244,7 +306,7 @@ export function GradesStreamsTab({ canWrite, canSeed }: { canWrite: boolean; can
         open={!!toDelete}
         onOpenChange={(open) => !open && setToDelete(null)}
         title={`Delete stream “${toDelete?.name ?? ''}”?`}
-        description="The stream will be removed from its grade. This cannot be undone."
+        description="Only streams with no linked students, assignments, attendance, or assessments can be deleted."
         onConfirm={async () => {
           await academicsApi.deleteStream(toDelete!._id);
           reload();

@@ -14,9 +14,11 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { academicsApi, getErrorMessage } from '@/lib/api';
+import { useAuthStore } from '@/store/authStore';
 import {
   CURRICULUM_LEVELS,
   CURRICULUM_LEVEL_LABELS,
+  SCHOOL_LEVEL_TO_CURRICULUM_LEVELS,
   type CurriculumLevel,
   type LearningArea,
 } from '@/types';
@@ -64,7 +66,17 @@ function LearningAreaForm({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [level, setLevel] = useState<string>(learningArea?.level ?? defaultLevel ?? 'LOWER_PRIMARY');
+  const levelsOffered = useAuthStore((s) => s.school?.levelsOffered);
+  const offeredLevels: CurriculumLevel[] = levelsOffered?.length
+    ? CURRICULUM_LEVELS.filter((lvl) =>
+        levelsOffered.flatMap((sl) => SCHOOL_LEVEL_TO_CURRICULUM_LEVELS[sl]).includes(lvl),
+      )
+    : CURRICULUM_LEVELS;
+
+  const [level, setLevel] = useState<string>(
+    learningArea?.level ??
+      (defaultLevel && offeredLevels.includes(defaultLevel) ? defaultLevel : offeredLevels[0] ?? 'LOWER_PRIMARY'),
+  );
   const [name, setName] = useState(learningArea?.name ?? '');
   const [code, setCode] = useState(learningArea?.code ?? '');
   const [isCore, setIsCore] = useState(learningArea?.isCore ?? true);
@@ -138,7 +150,10 @@ function LearningAreaForm({
             onValueChange={setLevel}
             disabled={!!learningArea}
             placeholder="Select a level"
-            options={CURRICULUM_LEVELS.map((l) => ({ value: l, label: CURRICULUM_LEVEL_LABELS[l] }))}
+            options={(learningArea ? CURRICULUM_LEVELS : offeredLevels).map((l) => ({
+              value: l,
+              label: CURRICULUM_LEVEL_LABELS[l],
+            }))}
           />
           <FieldError message={errors.level} />
         </div>

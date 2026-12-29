@@ -52,9 +52,10 @@ router.use(protect, requireTenant);
 
 const read = authorize(...STAFF_ROLES);
 const write = authorize(...ACADEMIC_WRITE_ROLES);
+const adminOnly = authorize('SCHOOL_ADMIN');
 
 // ---- One-click CBE setup (SCHOOL_ADMIN only)
-router.post('/seed-cbe', authorize('SCHOOL_ADMIN'), seedCbe);
+router.post('/seed-cbe', adminOnly, seedCbe);
 
 // ---- Academic years & terms
 router.get('/current', read, getCurrent);
@@ -62,28 +63,28 @@ router.get('/years', read, listYears);
 router.get('/years/:id', read, getYear);
 router.post('/years', write, validateBody(createYearSchema), createYear);
 router.patch('/years/:id', write, validateBody(updateYearSchema), updateYear);
-router.delete('/years/:id', write, deleteYear);
+router.delete('/years/:id', adminOnly, deleteYear);
 router.post('/years/:id/activate', write, validateBody(activateYearSchema), activateYear);
 
 // ---- Grades
 router.get('/grades', read, listGrades);
 router.get('/grades/:id', read, getGrade);
 router.post('/grades', write, validateBody(createGradeSchema), createGrade);
-router.delete('/grades/:id', write, deleteGrade);
+router.delete('/grades/:id', adminOnly, deleteGrade);
 
 // ---- Streams
 router.get('/teachers', write, listTeachers);
 router.get('/streams', read, listStreams);
 router.post('/streams', write, validateBody(createStreamSchema), createStream);
 router.patch('/streams/:id', write, validateBody(updateStreamSchema), updateStream);
-router.delete('/streams/:id', write, deleteStream);
+router.delete('/streams/:id', adminOnly, deleteStream);
 
 // ---- Learning areas, strands & sub-strands
 router.get('/learning-areas', read, listLearningAreas);
 router.get('/learning-areas/:id', read, getLearningArea);
 router.post('/learning-areas', write, validateBody(createLearningAreaSchema), createLearningArea);
 router.patch('/learning-areas/:id', write, validateBody(updateLearningAreaSchema), updateLearningArea);
-router.delete('/learning-areas/:id', write, deleteLearningArea);
+router.delete('/learning-areas/:id', adminOnly, deleteLearningArea);
 router.post('/learning-areas/:id/strands', write, validateBody(strandSchema), addStrand);
 router.patch('/learning-areas/:id/strands/:strandId', write, validateBody(strandSchema), updateStrand);
 router.delete('/learning-areas/:id/strands/:strandId', write, deleteStrand);

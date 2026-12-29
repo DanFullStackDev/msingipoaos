@@ -6,14 +6,16 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ConfirmDialog, ErrorAlert, SimpleSelect } from '@/components/academics/shared';
+import { StudentSearchPicker } from '@/components/students/StudentSearchPicker';
 import { useAsync } from '@/hooks/useAsync';
-import { assessmentsApi, studentsApi } from '@/lib/api';
+import { assessmentsApi } from '@/lib/api';
 import { formatDate } from '@/lib/format';
 import type {
   AcademicYear,
   LearningArea,
   PortfolioItem,
   Role,
+  Student,
 } from '@/types';
 import { PortfolioDialog } from './PortfolioDialog';
 import { RUBRIC_BADGE_STYLES } from './rubricStyles';
@@ -29,22 +31,18 @@ export function PortfoliosTab({
   years: AcademicYear[];
   learningAreas: LearningArea[];
 }) {
-  const [studentFilter, setStudentFilter] = useState('ALL');
+  const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [laFilter, setLaFilter] = useState('ALL');
   const [dialogOpen, setDialogOpen] = useState(false);
   const [toDelete, setToDelete] = useState<PortfolioItem | null>(null);
 
-  const studentsFetcher = useCallback(() => studentsApi.list({ status: 'ACTIVE', limit: 100 }), []);
-  const { data: studentsRes } = useAsync(studentsFetcher);
-  const students = studentsRes?.students ?? [];
-
   const itemsFetcher = useCallback(
     () =>
       assessmentsApi.listPortfolios({
-        studentId: studentFilter === 'ALL' ? undefined : studentFilter,
+        studentId: selectedStudent?._id,
         learningAreaId: laFilter === 'ALL' ? undefined : laFilter,
       }),
-    [studentFilter, laFilter],
+    [selectedStudent, laFilter],
   );
   const { data: items, loading, error, reload } = useAsync(itemsFetcher);
 
@@ -55,17 +53,12 @@ export function PortfoliosTab({
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="w-60">
-            <SimpleSelect
-              value={studentFilter}
-              onValueChange={setStudentFilter}
-              options={[
-                { value: 'ALL', label: 'All learners' },
-                ...students.map((s) => ({
-                  value: s._id,
-                  label: `${s.firstName} ${s.lastName} (${s.admissionNumber})`,
-                })),
-              ]}
+          <div className="w-72">
+            <StudentSearchPicker
+              allowAll
+              value={selectedStudent}
+              onSelect={setSelectedStudent}
+              placeholder="All learners (search)…"
             />
           </div>
           <div className="w-56">
@@ -146,6 +139,7 @@ export function PortfoliosTab({
                         variant="outline"
                         size="sm"
                         className="h-8 gap-1"
+                        nativeButton={false}
                         render={<a href={item.evidenceUrl} target="_blank" rel="noopener noreferrer" />}
                       >
                         <ExternalLink className="size-3.5 text-primary" /> Evidence
@@ -174,7 +168,6 @@ export function PortfoliosTab({
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         years={years}
-        students={students}
         learningAreas={learningAreas}
         onCreated={reload}
       />

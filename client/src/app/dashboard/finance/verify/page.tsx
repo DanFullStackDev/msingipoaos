@@ -36,7 +36,7 @@ function VerifyPaymentContent() {
               No Paystack transaction reference was found in the URL.
             </p>
           </div>
-          <Button render={<Link href="/dashboard/finance" />}>
+          <Button nativeButton={false} render={<Link href="/dashboard/finance" />}>
             <ArrowLeft className="size-4" /> Back to Finance
           </Button>
         </Card>
@@ -66,7 +66,7 @@ function VerifyPaymentContent() {
             <p className="text-sm text-slate-600">{error ?? 'Could not locate this payment.'}</p>
             <p className="font-mono text-xs text-slate-400">Ref: {reference}</p>
           </div>
-          <Button render={<Link href="/dashboard/finance" />}>
+          <Button nativeButton={false} render={<Link href="/dashboard/finance" />}>
             <ArrowLeft className="size-4" /> Back to Finance
           </Button>
         </Card>
@@ -189,7 +189,7 @@ function VerifyPaymentContent() {
           </dl>
 
           <div className="flex flex-wrap justify-between gap-2 border-t border-slate-100 pt-4">
-            <Button variant="outline" render={<Link href="/dashboard/finance" />}>
+            <Button variant="outline" nativeButton={false} render={<Link href="/dashboard/finance" />}>
               <ArrowLeft className="size-4" /> Back to Finance
             </Button>
             {(isSuccess || isNeedsReview) && (

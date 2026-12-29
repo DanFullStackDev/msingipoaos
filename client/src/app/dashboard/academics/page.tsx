@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { CalendarDays } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -18,6 +18,7 @@ export default function AcademicsPage() {
   const router = useRouter();
   const role = useAuthStore((s) => s.user?.role);
   const academic = useAcademicStore();
+  const [seedVersion, setSeedVersion] = useState(0);
 
   useEffect(() => {
     if (role && !ALLOWED_ROLES.includes(role)) {
@@ -29,6 +30,7 @@ export default function AcademicsPage() {
 
   const canWrite = role === 'SCHOOL_ADMIN' || role === 'DEPUTY_HEAD';
   const canSeed = role === 'SCHOOL_ADMIN';
+  const canDelete = role === 'SCHOOL_ADMIN';
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
@@ -62,14 +64,19 @@ export default function AcademicsPage() {
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="years">
-          <AcademicYearsTab canWrite={canWrite} />
+        <TabsContent value="years" keepMounted>
+          <AcademicYearsTab canWrite={canWrite} canDelete={canDelete} />
         </TabsContent>
-        <TabsContent value="grades">
-          <GradesStreamsTab canWrite={canWrite} canSeed={canSeed} />
+        <TabsContent value="grades" keepMounted>
+          <GradesStreamsTab
+            canWrite={canWrite}
+            canSeed={canSeed}
+            canDelete={canDelete}
+            onSeeded={() => setSeedVersion((v) => v + 1)}
+          />
         </TabsContent>
-        <TabsContent value="learning-areas">
-          <LearningAreasTab canWrite={canWrite} />
+        <TabsContent value="learning-areas" keepMounted>
+          <LearningAreasTab canWrite={canWrite} canDelete={canDelete} refreshToken={seedVersion} />
         </TabsContent>
       </Tabs>
     </div>

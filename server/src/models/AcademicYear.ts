@@ -53,5 +53,6 @@ academicYearSchema.index(
   { schoolId: 1 },
   { unique: true, partialFilterExpression: { isCurrent: true }, name: 'one_current_year_per_school' },
 );
+academicYearSchema.index({ schoolId: 1, status: 1, isCurrent: -1 });
 
 export const AcademicYear = model<IAcademicYear>('AcademicYear', academicYearSchema);

@@ -77,6 +77,7 @@ studentSchema.index(
   { unique: true, partialFilterExpression: { upi: { $type: 'string' } } },
 );
 studentSchema.index({ schoolId: 1, currentGradeId: 1, currentStreamId: 1 });
+studentSchema.index({ schoolId: 1, currentStreamId: 1, status: 1 });
 studentSchema.index({ schoolId: 1, 'guardians.parentUserId': 1 });
 
 export const Student = model<IStudent>('Student', studentSchema);

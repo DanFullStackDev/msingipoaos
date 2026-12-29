@@ -13,14 +13,31 @@ import type { AcademicYear, TermName } from '@/types';
 import { ConfirmDialog, ErrorAlert } from './shared';
 import { YearDialog } from './YearDialog';
 
-export function AcademicYearsTab({ canWrite }: { canWrite: boolean }) {
+function syncAcademicStore(year: AcademicYear) {
+  useAcademicStore.getState().setCurrent({
+    year: { _id: year._id, name: year.name },
+    term: year.terms.find((t) => t.isCurrent) ?? null,
+  });
+}
+
+export function AcademicYearsTab({
+  canWrite,
+  canDelete,
+}: {
+  canWrite: boolean;
+  canDelete: boolean;
+}) {
   const fetcher = useCallback(() => academicsApi.listYears(), []);
   const { data: years, loading, error, reload } = useAsync(fetcher);
 
   const [dialog, setDialog] = useState<{ open: boolean; year: AcademicYear | null }>({ open: false, year: null });
   const [toDelete, setToDelete] = useState<AcademicYear | null>(null);
+  const [toArchive, setToArchive] = useState<AcademicYear | null>(null);
+  const [toSwitch, setToSwitch] = useState<{ year: AcademicYear; termName?: TermName } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const hasCurrentYear = Boolean(years?.some((y) => y.isCurrent));
 
   async function run(key: string, fn: () => Promise<unknown>) {
     setBusyKey(key);
@@ -35,23 +52,24 @@ export function AcademicYearsTab({ canWrite }: { canWrite: boolean }) {
     }
   }
 
-  function activate(year: AcademicYear, termName?: TermName) {
+  function activateNow(year: AcademicYear, termName?: TermName) {
     void run(`${year._id}:${termName ?? 'year'}`, async () => {
       const updated = await academicsApi.activateYear(year._id, termName);
-      // Keep the navbar badge in sync immediately.
-      useAcademicStore.getState().setCurrent({
-        year: { _id: updated._id, name: updated.name },
-        term: updated.terms.find((t) => t.isCurrent) ?? null,
-      });
+      syncAcademicStore(updated);
     });
   }
 
-  function setStatus(year: AcademicYear, status: 'ACTIVE' | 'ARCHIVED') {
+  function requestActivate(year: AcademicYear, termName?: TermName) {
+    if (!year.isCurrent && hasCurrentYear) {
+      setToSwitch({ year, termName });
+      return;
+    }
+    activateNow(year, termName);
+  }
+
+  function restoreYear(year: AcademicYear) {
     void run(`${year._id}:status`, async () => {
-      await academicsApi.updateYear(year._id, { status });
-      if (status === 'ARCHIVED' && year.isCurrent) {
-        useAcademicStore.getState().setCurrent({ year: null, term: null });
-      }
+      await academicsApi.updateYear(year._id, { status: 'ACTIVE' });
     });
   }
 
@@ -100,7 +118,7 @@ export function AcademicYearsTab({ canWrite }: { canWrite: boolean }) {
                           size="sm"
                           className="h-8 font-semibold"
                           disabled={busyKey !== null}
-                          onClick={() => activate(year)}
+                          onClick={() => requestActivate(year)}
                         >
                           {busyKey === `${year._id}:year` ? <Loader2 className="size-3.5 animate-spin" /> : <CalendarCheck className="size-3.5" />}
                           Set active
@@ -110,15 +128,25 @@ export function AcademicYearsTab({ canWrite }: { canWrite: boolean }) {
                         <Pencil className="size-4" />
                       </Button>
                       {archived ? (
-                        <Button variant="ghost" size="icon-sm" aria-label="Restore year" disabled={busyKey !== null} onClick={() => setStatus(year, 'ACTIVE')}>
+                        <Button variant="ghost" size="icon-sm" aria-label="Restore year" disabled={busyKey !== null} onClick={() => restoreYear(year)}>
                           <ArchiveRestore className="size-4" />
                         </Button>
-                      ) : (
-                        <Button variant="ghost" size="icon-sm" aria-label="Archive year" disabled={busyKey !== null} onClick={() => setStatus(year, 'ARCHIVED')}>
+                      ) : !year.isCurrent ? (
+                        <Button variant="ghost" size="icon-sm" aria-label="Archive year" disabled={busyKey !== null} onClick={() => setToArchive(year)}>
                           <Archive className="size-4" />
                         </Button>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label="Archive year"
+                          disabled
+                          title="Activate another academic year before archiving this one"
+                        >
+                          <Archive className="size-4 opacity-40" />
+                        </Button>
                       )}
-                      {!year.isCurrent && (
+                      {canDelete && !year.isCurrent && (
                         <Button variant="ghost" size="icon-sm" aria-label="Delete year" className="text-red-600 hover:text-red-700" onClick={() => setToDelete(year)}>
                           <Trash2 className="size-4" />
                         </Button>
@@ -133,7 +161,11 @@ export function AcademicYearsTab({ canWrite }: { canWrite: boolean }) {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <span className="text-sm font-medium text-slate-900">{term.name}</span>
-                          {term.isCurrent && year.isCurrent && <Badge className="bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200">Active term</Badge>}
+                          {term.isCurrent && year.isCurrent && (
+                            <Badge className="bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200">
+                              Active term
+                            </Badge>
+                          )}
                         </div>
                         <p className="text-xs text-slate-500">
                           {formatDate(term.startDate)} → {formatDate(term.endDate)}
@@ -145,10 +177,10 @@ export function AcademicYearsTab({ canWrite }: { canWrite: boolean }) {
                           size="sm"
                           className="h-8"
                           disabled={busyKey !== null}
-                          onClick={() => activate(year, term.name)}
+                          onClick={() => requestActivate(year, term.name)}
                         >
                           {busyKey === `${year._id}:${term.name}` && <Loader2 className="size-3.5 animate-spin" />}
-                          Set active term
+                          {year.isCurrent ? 'Set active term' : `Activate ${year.name} · ${term.name}`}
                         </Button>
                       )}
                     </li>
@@ -164,14 +196,43 @@ export function AcademicYearsTab({ canWrite }: { canWrite: boolean }) {
         open={dialog.open}
         year={dialog.year}
         onOpenChange={(open) => setDialog((d) => ({ ...d, open }))}
-        onSaved={reload}
+        onSaved={(saved) => {
+          if (saved.isCurrent) syncAcademicStore(saved);
+          reload();
+        }}
+      />
+
+      <ConfirmDialog
+        open={!!toSwitch}
+        onOpenChange={(open) => !open && setToSwitch(null)}
+        title={`Switch active year to ${toSwitch?.year.name ?? ''}${toSwitch?.termName ? ` · ${toSwitch.termName}` : ''}?`}
+        description="This switches the school-wide active academic year for invoicing, dashboards, and navbar badges."
+        confirmLabel="Switch active year"
+        onConfirm={async () => {
+          const target = toSwitch!;
+          const updated = await academicsApi.activateYear(target.year._id, target.termName);
+          syncAcademicStore(updated);
+          reload();
+        }}
+      />
+
+      <ConfirmDialog
+        open={!!toArchive}
+        onOpenChange={(open) => !open && setToArchive(null)}
+        title={`Archive academic year ${toArchive?.name ?? ''}?`}
+        description="Archived years stay safely stored for history and reports, but cannot be used for new attendance until restored."
+        confirmLabel="Archive"
+        onConfirm={async () => {
+          await academicsApi.updateYear(toArchive!._id, { status: 'ARCHIVED' });
+          reload();
+        }}
       />
 
       <ConfirmDialog
         open={!!toDelete}
         onOpenChange={(open) => !open && setToDelete(null)}
         title={`Delete academic year ${toDelete?.name ?? ''}?`}
-        description="This permanently removes the year and its term dates. This cannot be undone."
+        description="Only empty years with no linked fee structures, invoices, assessments, or attendance can be deleted."
         onConfirm={async () => {
           await academicsApi.deleteYear(toDelete!._id);
           reload();

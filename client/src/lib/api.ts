@@ -151,6 +151,7 @@ export function getErrorMessage(err: unknown, fallback = 'Something went wrong. 
     if (err.code === 'ERR_NETWORK') return 'Cannot reach the server. Check your connection.';
     if (err.code === 'ECONNABORTED') return 'The request timed out. Please try again.';
   }
+  if (err instanceof Error && err.message) return err.message;
   return fallback;
 }
 
@@ -420,11 +421,28 @@ export const assessmentsApi = {
     gradeId: string;
     streamId?: string;
   }) => {
-    const res = await api.get<Blob>('/assessments/export/knec', { params, responseType: 'blob' });
-    const disposition = String(res.headers['content-disposition'] ?? '');
-    const match = disposition.match(/filename="?([^"]+)"?/i);
-    const filename = match?.[1] ?? `KNEC-CBA-${params.termName.replace(/\s+/g, '_')}.csv`;
-    return { blob: res.data, filename };
+    try {
+      const res = await api.get<Blob>('/assessments/export/knec', { params, responseType: 'blob' });
+      const disposition = String(res.headers['content-disposition'] ?? '');
+      const match = disposition.match(/filename="?([^"]+)"?/i);
+      const filename = match?.[1] ?? `KNEC-CBA-${params.termName.replace(/\s+/g, '_')}.csv`;
+      return { blob: res.data, filename };
+    } catch (err) {
+      if (axios.isAxiosError(err) && typeof Blob !== 'undefined' && err.response?.data instanceof Blob) {
+        const text = await err.response.data.text().catch(() => '');
+        if (text) {
+          try {
+            const parsed = JSON.parse(text) as { message?: string };
+            if (parsed?.message) throw new Error(parsed.message);
+          } catch (parseErr) {
+            if (parseErr instanceof Error && !(parseErr instanceof SyntaxError)) {
+              throw parseErr;
+            }
+          }
+        }
+      }
+      throw err;
+    }
   },
 
   listPortfolios: async (params?: {

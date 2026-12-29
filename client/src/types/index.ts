@@ -111,6 +111,12 @@ export const CURRICULUM_LEVEL_HINTS: Record<CurriculumLevel, string> = {
   JUNIOR_SCHOOL: 'Grade 7 – 9',
 };
 
+export const SCHOOL_LEVEL_TO_CURRICULUM_LEVELS: Record<SchoolLevel, CurriculumLevel[]> = {
+  PRE_PRIMARY: ['PRE_PRIMARY'],
+  PRIMARY: ['LOWER_PRIMARY', 'UPPER_PRIMARY'],
+  JUNIOR_SCHOOL: ['JUNIOR_SCHOOL'],
+};
+
 export type TermName = 'Term 1' | 'Term 2' | 'Term 3';
 export const TERM_NAMES: TermName[] = ['Term 1', 'Term 2', 'Term 3'];
 
@@ -154,7 +160,8 @@ export interface Stream {
   gradeId: string;
   name: string;
   capacity: number;
-  classTeacher: { _id: string; firstName: string; lastName: string } | null;
+  activeStudentCount?: number;
+  classTeacher: { _id: string; firstName: string; lastName: string; role?: Role; isActive?: boolean } | null;
 }
 
 export interface Strand {
@@ -180,6 +187,7 @@ export interface SeedCbeResult {
 export interface YearPayload {
   name: string;
   terms: { name: TermName; startDate: string; endDate: string }[];
+  setAsActive?: boolean;
 }
 
 // ---------------------------------------------------------------- Sprint 3: Staff & Students
@@ -646,7 +654,12 @@ export const ASSESSMENT_ACCESS_ROLES: Role[] = [
   'SUBJECT_TEACHER',
   'PARENT',
 ];
-export const REPORT_REMARK_ROLES: Role[] = ['SCHOOL_ADMIN', 'DEPUTY_HEAD', 'CLASS_TEACHER'];
+export const REPORT_REMARK_ROLES: Role[] = [
+  'SCHOOL_ADMIN',
+  'DEPUTY_HEAD',
+  'CLASS_TEACHER',
+  'SUBJECT_TEACHER',
+];
 
 export type CbeRubric = 'EE' | 'ME' | 'AE' | 'BE';
 export const CBE_RUBRICS: CbeRubric[] = ['EE', 'ME', 'AE', 'BE'];

@@ -16,7 +16,7 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { academicsApi, getErrorMessage } from '@/lib/api';
 import { CURRICULUM_LEVEL_LABELS, type LearningArea, type Strand } from '@/types';
-import { ErrorAlert, FieldError } from './shared';
+import { ConfirmDialog, ErrorAlert, FieldError } from './shared';
 
 function parseSubStrands(raw: string): string[] {
   const seen = new Set<string>();
@@ -80,7 +80,7 @@ function StrandsSheetBody({
   const [editSubStrands, setEditSubStrands] = useState('');
   const [editNameError, setEditNameError] = useState<string | undefined>();
   const [savingId, setSavingId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [toDeleteStrand, setToDeleteStrand] = useState<Strand | null>(null);
 
   const [error, setError] = useState<string | null>(null);
 
@@ -148,18 +148,11 @@ function StrandsSheetBody({
     }
   }
 
-  async function handleDelete(strandId: string) {
+  async function confirmDeleteStrand(strandId: string) {
     setError(null);
-    setDeletingId(strandId);
-    try {
-      const updated = await academicsApi.deleteStrand(learningArea._id, strandId);
-      onUpdated(updated);
-      if (editingId === strandId) cancelEdit();
-    } catch (err) {
-      setError(getErrorMessage(err));
-    } finally {
-      setDeletingId(null);
-    }
+    const updated = await academicsApi.deleteStrand(learningArea._id, strandId);
+    onUpdated(updated);
+    if (editingId === strandId) cancelEdit();
   }
 
   const strandCount = learningArea.strands.length;
@@ -237,7 +230,6 @@ function StrandsSheetBody({
               {learningArea.strands.map((strand) => {
                 const isEditing = editingId === strand._id;
                 const isSaving = savingId === strand._id;
-                const isDeleting = deletingId === strand._id;
 
                 if (isEditing) {
                   return (
@@ -307,7 +299,6 @@ function StrandsSheetBody({
                             variant="ghost"
                             size="icon-sm"
                             aria-label={`Edit ${strand.name}`}
-                            disabled={isDeleting}
                             onClick={() => startEdit(strand)}
                           >
                             <Pencil className="size-4" />
@@ -317,10 +308,9 @@ function StrandsSheetBody({
                             size="icon-sm"
                             aria-label={`Delete ${strand.name}`}
                             className="text-red-600 hover:text-red-700"
-                            disabled={isDeleting}
-                            onClick={() => void handleDelete(strand._id)}
+                            onClick={() => setToDeleteStrand(strand)}
                           >
-                            {isDeleting ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+                            <Trash2 className="size-4" />
                           </Button>
                         </div>
                       )}
@@ -332,6 +322,14 @@ function StrandsSheetBody({
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={!!toDeleteStrand}
+        onOpenChange={(open) => !open && setToDeleteStrand(null)}
+        title={`Delete strand “${toDeleteStrand?.name ?? ''}”?`}
+        description="Strands with linked assessments or portfolio evidence cannot be deleted. This action cannot be undone."
+        onConfirm={() => confirmDeleteStrand(toDeleteStrand!._id)}
+      />
     </>
   );
 }

@@ -511,8 +511,9 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
 
   const learningAreas = [...grouped.values()]
     .map(({ learningArea, entries }) => {
-      const avgPoints = round2(entries.reduce((acc, e) => acc + e.points, 0) / entries.length);
-      const overallRubric: CbeRubric = pointsToRubric(avgPoints);
+      const rawAvgPoints = entries.reduce((acc, e) => acc + e.points, 0) / entries.length;
+      const overallRubric: CbeRubric = pointsToRubric(rawAvgPoints);
+      const avgPoints = round2(rawAvgPoints);
       const scoredEntries = entries.filter((e) => typeof e.scorePercentage === 'number');
       const avgScore =
         scoredEntries.length > 0
@@ -524,6 +525,7 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
 
       return {
         learningArea,
+        _rawAvgPoints: rawAvgPoints,
         averagePoints: avgPoints,
         overallRubric,
         overallRubricLabel: RUBRIC_LABELS[overallRubric],
@@ -544,11 +546,16 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
     })
     .sort((a, b) => a.learningArea.name.localeCompare(b.learningArea.name));
 
-  const overallAveragePoints =
+  const rawOverallAverage =
     learningAreas.length > 0
-      ? round2(learningAreas.reduce((acc, la) => acc + la.averagePoints, 0) / learningAreas.length)
+      ? learningAreas.reduce((acc, la) => acc + la._rawAvgPoints, 0) / learningAreas.length
       : null;
-  const overallRubric = overallAveragePoints !== null ? pointsToRubric(overallAveragePoints) : null;
+  const overallRubric = rawOverallAverage !== null ? pointsToRubric(rawOverallAverage) : null;
+  const overallAveragePoints = rawOverallAverage !== null ? round2(rawOverallAverage) : null;
+  const learningAreasPublic = learningAreas.map(({ _rawAvgPoints: _, ...rest }) => {
+    void _;
+    return rest;
+  });
 
   const reportStudent = {
     _id: student._id,
@@ -571,7 +578,7 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
       termName,
       student: reportStudent,
       termReport: termReport ?? null,
-      learningAreas,
+      learningAreas: learningAreasPublic,
       summary: {
         assessedLearningAreas: learningAreas.length,
         overallAveragePoints,
@@ -595,7 +602,7 @@ export const updateReportRemarks = asyncHandler(async (req: Request, res: Respon
   if (!student) throw new AppError(404, 'Student not found');
   if (!year) throw new AppError(404, 'Academic year not found');
 
-  if (req.user!.role === 'CLASS_TEACHER') {
+  if (req.user!.role === 'CLASS_TEACHER' || req.user!.role === 'SUBJECT_TEACHER') {
     const isClassTeacher = await Stream.exists({
       _id: student.currentStreamId,
       schoolId,
@@ -789,7 +796,7 @@ export const exportKnecCsv = asyncHandler(async (req: Request, res: Response) =>
 
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${safeFile}.csv"`);
-  res.send([header, ...lines].join('\r\n'));
+  res.send(`\uFEFF${[header, ...lines].join('\r\n')}`);
 });
 
 // ------------------------------------------------------------------ Portfolios

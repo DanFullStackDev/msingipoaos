@@ -312,45 +312,46 @@ export function StaffAttendanceView() {
   const myClassTeacherStreamIds = new Set(
     streams.filter((s) => s.classTeacher?._id === userId).map((s) => s._id),
   );
+  const canMarkDaily = isAdminOrDeputy || myClassTeacherStreamIds.size > 0;
+  const effectiveSession: AttendanceSession =
+    isSubjectTeacher && !canMarkDaily ? 'LESSON' : session;
 
   const allowedStreams = isAdminOrDeputy
     ? streams
-    : role === 'CLASS_TEACHER' && session === 'DAILY'
+    : effectiveSession === 'DAILY'
       ? streams.filter((s) => myClassTeacherStreamIds.has(s._id))
       : streams.filter(
-          (s) =>
-            assignedStreamIds.has(s._id) ||
-            (role === 'CLASS_TEACHER' && myClassTeacherStreamIds.has(s._id)),
+          (s) => assignedStreamIds.has(s._id) || myClassTeacherStreamIds.has(s._id),
         );
   const allowedGradeIds = new Set(allowedStreams.map((s) => s.gradeId));
   const allowedGrades = isAdminOrDeputy ? grades : grades.filter((g) => allowedGradeIds.has(g._id));
   const visibleStreams = gradeId ? allowedStreams.filter((s) => s.gradeId === gradeId) : [];
 
   const selectedGrade = grades.find((g) => g._id === gradeId) ?? null;
-  const isClassTeacherForStream = role === 'CLASS_TEACHER' && myClassTeacherStreamIds.has(streamId);
+  const isClassTeacherForStream = myClassTeacherStreamIds.has(streamId);
   const assignedLaIdsForStream = new Set(
     assignments.filter((a) => a.streamId?._id === streamId).map((a) => a.learningAreaId?._id),
   );
   const visibleLas = selectedGrade
     ? learningAreas.filter((la) => {
         if (la.level !== selectedGrade.level) return false;
-        if (isAdminOrDeputy || isClassTeacherForStream) return true;
+        if (isAdminOrDeputy || (role === 'CLASS_TEACHER' && isClassTeacherForStream)) return true;
         return assignedLaIdsForStream.has(la._id);
       })
     : [];
 
   const canLoadSheet = Boolean(
-    date && streamId && (session === 'DAILY' || (session === 'LESSON' && learningAreaId)),
+    date && streamId && (effectiveSession === 'DAILY' || (effectiveSession === 'LESSON' && learningAreaId)),
   );
   const sheetFetcher = useCallback(
     () =>
       attendanceApi.getSheet({
         streamId,
         date,
-        session,
-        learningAreaId: session === 'LESSON' ? learningAreaId : undefined,
+        session: effectiveSession,
+        learningAreaId: effectiveSession === 'LESSON' ? learningAreaId : undefined,
       }),
-    [streamId, date, session, learningAreaId],
+    [streamId, date, effectiveSession, learningAreaId],
   );
   const { data: sheet, loading: sheetLoading, error: sheetError, reload } = useAsync(
     sheetFetcher,
@@ -382,7 +383,7 @@ export function StaffAttendanceView() {
 
       <Card className="bg-white p-4">
         <div className="mb-4 flex flex-wrap gap-2">
-          {!isSubjectTeacher && (
+          {canMarkDaily && (
             <button
               type="button"
               onClick={() => {
@@ -390,7 +391,7 @@ export function StaffAttendanceView() {
                 setLearningAreaId('');
               }}
               className={`inline-flex h-10 items-center gap-2 rounded-lg border px-4 text-sm font-medium transition-colors ${
-                session === 'DAILY'
+                effectiveSession === 'DAILY'
                   ? 'border-[#0F172A] bg-[#0F172A] text-white'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
@@ -402,7 +403,7 @@ export function StaffAttendanceView() {
             type="button"
             onClick={() => setSession('LESSON')}
             className={`inline-flex h-10 items-center gap-2 rounded-lg border px-4 text-sm font-medium transition-colors ${
-              session === 'LESSON'
+              effectiveSession === 'LESSON'
                 ? 'border-[#0F172A] bg-[#0F172A] text-white'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
             }`}
@@ -411,7 +412,7 @@ export function StaffAttendanceView() {
           </button>
         </div>
 
-        <div className={`grid gap-3 sm:grid-cols-2 ${session === 'LESSON' ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
+        <div className={`grid gap-3 sm:grid-cols-2 ${effectiveSession === 'LESSON' ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
           <div className="space-y-1.5">
             <Label htmlFor="att-date">Date</Label>
             <Input
@@ -449,7 +450,7 @@ export function StaffAttendanceView() {
               options={visibleStreams.map((s) => ({ value: s._id, label: s.name }))}
             />
           </div>
-          {session === 'LESSON' && (
+          {effectiveSession === 'LESSON' && (
             <div className="space-y-1.5">
               <Label>Learning Area</Label>
               <SimpleSelect
