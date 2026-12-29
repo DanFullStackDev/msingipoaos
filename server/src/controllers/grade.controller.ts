@@ -13,7 +13,12 @@ import { TeacherAssignment } from '../models/TeacherAssignment';
 import { User } from '../models/User';
 import { AppError, asyncHandler } from '../utils/http';
 import { getSchoolId, toObjectId } from '../utils/tenant';
-import { createGradeSchema, createStreamSchema, updateStreamSchema } from '../validators/academics.validators';
+import {
+  bulkCreateStreamsSchema,
+  createGradeSchema,
+  createStreamSchema,
+  updateStreamSchema,
+} from '../validators/academics.validators';
 
 function formatBlockingCounts(counts: Array<[string, number]>): string {
   return counts
@@ -196,6 +201,56 @@ export const createStream = asyncHandler(async (req: Request, res: Response) => 
     .populate('classTeacherId', 'firstName lastName role isActive')
     .lean();
   res.status(201).json({ success: true, message: 'Stream created', data: { stream: streamView(stream!, 0) } });
+});
+
+export const bulkCreateStreams = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const input = req.body as z.infer<typeof bulkCreateStreamsSchema>;
+
+  const gradeFilter: Record<string, unknown> = { schoolId };
+  if (input.gradeIds && input.gradeIds.length > 0) {
+    gradeFilter._id = { $in: input.gradeIds.map((id) => toObjectId(id, 'grade')) };
+  }
+
+  const grades = await Grade.find(gradeFilter).select('_id name').lean();
+  if (input.gradeIds && grades.length !== input.gradeIds.length) {
+    throw new AppError(404, 'One or more selected grades were not found');
+  }
+  if (grades.length === 0) {
+    throw new AppError(400, 'Set up grades before bulk-creating streams');
+  }
+
+  const ops = grades.flatMap((grade) =>
+    input.streamNames.map((streamName) => ({
+      updateOne: {
+        filter: { schoolId, gradeId: grade._id, name: streamName },
+        update: {
+          $setOnInsert: {
+            schoolId,
+            gradeId: grade._id,
+            name: streamName,
+            capacity: input.capacity,
+            classTeacherId: null,
+          },
+        },
+        collation: { locale: 'en', strength: 2 },
+        upsert: true,
+      },
+    })),
+  );
+
+  const result = await Stream.bulkWrite(ops, { ordered: false });
+  const created = result.upsertedCount;
+  const skipped = ops.length - created;
+
+  res.status(created > 0 ? 201 : 200).json({
+    success: true,
+    message:
+      created > 0
+        ? `Created ${created} stream${created === 1 ? '' : 's'}${skipped ? ` (${skipped} already existed)` : ''}`
+        : 'All selected streams already exist — nothing new to add',
+    data: { created, skipped },
+  });
 });
 
 export const updateStream = asyncHandler(async (req: Request, res: Response) => {

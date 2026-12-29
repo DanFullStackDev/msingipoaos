@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Layers, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { CheckCircle2, Layers, Loader2, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -80,9 +80,26 @@ function StrandsSheetBody({
   const [editSubStrands, setEditSubStrands] = useState('');
   const [editNameError, setEditNameError] = useState<string | undefined>();
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [seedingStrands, setSeedingStrands] = useState(false);
+  const [seedNotice, setSeedNotice] = useState<string | null>(null);
   const [toDeleteStrand, setToDeleteStrand] = useState<Strand | null>(null);
 
   const [error, setError] = useState<string | null>(null);
+
+  async function handleSeedStarters() {
+    setSeedingStrands(true);
+    setError(null);
+    setSeedNotice(null);
+    try {
+      const res = await academicsApi.seedLearningAreaStrands(learningArea._id);
+      onUpdated(res.data.learningArea);
+      setSeedNotice(res.message);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setSeedingStrands(false);
+    }
+  }
 
   function startEdit(strand: Strand) {
     setEditingId(strand._id);
@@ -177,6 +194,30 @@ function StrandsSheetBody({
 
       <div className="flex flex-1 flex-col gap-5 p-4">
         <ErrorAlert message={error} />
+        {seedNotice && (
+          <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs font-medium text-emerald-800">
+            <CheckCircle2 className="size-4 shrink-0 text-emerald-600" /> {seedNotice}
+          </div>
+        )}
+
+        {canWrite && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/50 p-3">
+            <p className="text-xs text-emerald-900">
+              Load missing official KICD starter strands without overwriting your custom strands.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-100"
+              disabled={seedingStrands}
+              onClick={() => void handleSeedStarters()}
+            >
+              {seedingStrands ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
+              Load KICD Starter Strands
+            </Button>
+          </div>
+        )}
 
         {canWrite && (
           <form onSubmit={handleAdd} className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5" noValidate>

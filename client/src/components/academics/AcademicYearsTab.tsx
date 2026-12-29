@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useState } from 'react';
-import { Archive, ArchiveRestore, CalendarCheck, CalendarDays, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, CalendarCheck, CalendarDays, Loader2, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -11,6 +11,7 @@ import { formatDate } from '@/lib/format';
 import { useAcademicStore } from '@/store/academicStore';
 import type { AcademicYear, TermName } from '@/types';
 import { ConfirmDialog, ErrorAlert } from './shared';
+import { RolloverYearDialog } from './RolloverYearDialog';
 import { YearDialog } from './YearDialog';
 
 function syncAcademicStore(year: AcademicYear) {
@@ -23,17 +24,25 @@ function syncAcademicStore(year: AcademicYear) {
 export function AcademicYearsTab({
   canWrite,
   canDelete,
+  refreshToken = 0,
+  onChanged,
 }: {
   canWrite: boolean;
   canDelete: boolean;
+  refreshToken?: number;
+  onChanged?: () => void;
 }) {
-  const fetcher = useCallback(() => academicsApi.listYears(), []);
+  const fetcher = useCallback(() => {
+    void refreshToken;
+    return academicsApi.listYears();
+  }, [refreshToken]);
   const { data: years, loading, error, reload } = useAsync(fetcher);
 
   const [dialog, setDialog] = useState<{ open: boolean; year: AcademicYear | null }>({ open: false, year: null });
   const [toDelete, setToDelete] = useState<AcademicYear | null>(null);
   const [toArchive, setToArchive] = useState<AcademicYear | null>(null);
   const [toSwitch, setToSwitch] = useState<{ year: AcademicYear; termName?: TermName } | null>(null);
+  const [rolloverSource, setRolloverSource] = useState<AcademicYear | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -45,6 +54,7 @@ export function AcademicYearsTab({
     try {
       await fn();
       reload();
+      onChanged?.();
     } catch (err) {
       setActionError(getErrorMessage(err));
     } finally {
@@ -146,6 +156,17 @@ export function AcademicYearsTab({
                           <Archive className="size-4 opacity-40" />
                         </Button>
                       )}
+                      {canDelete && !archived && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-8 gap-1"
+                          onClick={() => setRolloverSource(year)}
+                        >
+                          <RefreshCw className="size-3.5 text-primary" />
+                          <span className="hidden sm:inline">Rollover</span>
+                        </Button>
+                      )}
                       {canDelete && !year.isCurrent && (
                         <Button variant="ghost" size="icon-sm" aria-label="Delete year" className="text-red-600 hover:text-red-700" onClick={() => setToDelete(year)}>
                           <Trash2 className="size-4" />
@@ -199,6 +220,17 @@ export function AcademicYearsTab({
         onSaved={(saved) => {
           if (saved.isCurrent) syncAcademicStore(saved);
           reload();
+          onChanged?.();
+        }}
+      />
+
+      <RolloverYearDialog
+        open={!!rolloverSource}
+        sourceYear={rolloverSource}
+        onOpenChange={(open) => !open && setRolloverSource(null)}
+        onRolledOver={() => {
+          reload();
+          onChanged?.();
         }}
       />
 

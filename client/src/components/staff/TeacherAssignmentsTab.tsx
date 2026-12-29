@@ -33,7 +33,7 @@ export function TeacherAssignmentsTab() {
       staffApi.listAssignments(),
       academicsApi.listGrades(),
       academicsApi.listStreams(),
-      academicsApi.listLearningAreas(),
+      academicsApi.listLearningAreas({ includeStrands: false }),
       staffApi.list({ isActive: true }),
     ]);
     const teachers = allStaff.filter(

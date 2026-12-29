@@ -29,6 +29,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { ErrorAlert } from '@/components/academics/shared';
+import { TermTransitionBanner } from '@/components/academics/TermTransitionBanner';
 import { useAsync } from '@/hooks/useAsync';
 import { dashboardApi } from '@/lib/api';
 import { formatDate, formatDateTime, formatKes } from '@/lib/format';
@@ -198,6 +199,8 @@ function AdminOverview({
 
   return (
     <div className="space-y-6">
+      <TermTransitionBanner />
+
       {/* KPI Row */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card className="bg-white">

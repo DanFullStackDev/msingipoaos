@@ -136,9 +136,30 @@ export interface AcademicYear {
   createdAt: string;
 }
 
+export const GRADE_CATALOG_OPTIONS: { name: string; order: number; level: CurriculumLevel }[] = [
+  { name: 'PP1', order: 1, level: 'PRE_PRIMARY' },
+  { name: 'PP2', order: 2, level: 'PRE_PRIMARY' },
+  { name: 'Grade 1', order: 3, level: 'LOWER_PRIMARY' },
+  { name: 'Grade 2', order: 4, level: 'LOWER_PRIMARY' },
+  { name: 'Grade 3', order: 5, level: 'LOWER_PRIMARY' },
+  { name: 'Grade 4', order: 6, level: 'UPPER_PRIMARY' },
+  { name: 'Grade 5', order: 7, level: 'UPPER_PRIMARY' },
+  { name: 'Grade 6', order: 8, level: 'UPPER_PRIMARY' },
+  { name: 'Grade 7', order: 9, level: 'JUNIOR_SCHOOL' },
+  { name: 'Grade 8', order: 10, level: 'JUNIOR_SCHOOL' },
+  { name: 'Grade 9', order: 11, level: 'JUNIOR_SCHOOL' },
+];
+
+export interface SuggestedTerm {
+  name: TermName;
+  startDate: string;
+  endDate: string;
+}
+
 export interface CurrentAcademicContext {
   year: { _id: string; name: string } | null;
   term: Term | null;
+  suggestedTerm?: SuggestedTerm | null;
 }
 
 export interface Grade {
@@ -182,6 +203,37 @@ export interface LearningArea {
 export interface SeedCbeResult {
   grades: { created: number; alreadyExisted: number };
   learningAreas: { created: number; alreadyExisted: number };
+  strandsAdded?: number;
+}
+
+export interface SeedStrandsResult {
+  learningArea: LearningArea;
+  added: number;
+  skipped: number;
+}
+
+export interface BulkCreateStreamsPayload {
+  gradeIds?: string[];
+  streamNames: string[];
+  capacity: number;
+}
+
+export interface BulkCreateStreamsResult {
+  created: number;
+  skipped: number;
+}
+
+export interface RolloverYearPayload {
+  sourceYearId: string;
+  newYearName: string;
+  terms: { name: TermName; startDate: string; endDate: string }[];
+  setAsActive?: boolean;
+  cloneTeacherAssignments?: boolean;
+}
+
+export interface RolloverYearResult {
+  year: AcademicYear;
+  clonedAssignmentsCount: number;
 }
 
 export interface YearPayload {
@@ -449,6 +501,32 @@ export const FEE_BOARDING_LABELS: Record<FeeBoardingScope, string> = {
   BOARDING: 'Boarding only',
 };
 
+export type InvoiceCategory = 'TERM_FEE' | 'EXTRA_FEE';
+export const INVOICE_CATEGORIES: InvoiceCategory[] = ['TERM_FEE', 'EXTRA_FEE'];
+export const INVOICE_CATEGORY_LABELS: Record<InvoiceCategory, string> = {
+  TERM_FEE: 'Term Fee',
+  EXTRA_FEE: 'Extra Fee',
+};
+
+export type PaymentAccountType = 'MPESA_PAYBILL' | 'MPESA_TILL' | 'BANK' | 'OTHER';
+export const PAYMENT_ACCOUNT_TYPES: PaymentAccountType[] = ['MPESA_PAYBILL', 'MPESA_TILL', 'BANK', 'OTHER'];
+export const PAYMENT_ACCOUNT_TYPE_LABELS: Record<PaymentAccountType, string> = {
+  MPESA_PAYBILL: 'M-Pesa Paybill',
+  MPESA_TILL: 'M-Pesa Till',
+  BANK: 'Bank Account',
+  OTHER: 'Other',
+};
+
+export type ExtraFeeTargetType = 'SCHOOL' | 'LEVEL' | 'GRADE' | 'STREAM' | 'STUDENTS';
+export const EXTRA_FEE_TARGETS: ExtraFeeTargetType[] = ['SCHOOL', 'LEVEL', 'GRADE', 'STREAM', 'STUDENTS'];
+export const EXTRA_FEE_TARGET_LABELS: Record<ExtraFeeTargetType, string> = {
+  SCHOOL: 'Whole School',
+  LEVEL: 'CBE Level',
+  GRADE: 'Specific Grades',
+  STREAM: 'Specific Streams',
+  STUDENTS: 'Specific Students',
+};
+
 export type InvoiceStatus = 'UNPAID' | 'PARTIAL' | 'PAID' | 'VOID';
 export const INVOICE_STATUSES: InvoiceStatus[] = ['UNPAID', 'PARTIAL', 'PAID', 'VOID'];
 export const INVOICE_STATUS_LABELS: Record<InvoiceStatus, string> = {
@@ -458,15 +536,16 @@ export const INVOICE_STATUS_LABELS: Record<InvoiceStatus, string> = {
   VOID: 'Void',
 };
 
-export type PaymentMethod = 'PAYSTACK' | 'MPESA_MANUAL' | 'BANK_TRANSFER' | 'CASH';
-export type ManualPaymentMethod = 'MPESA_MANUAL' | 'BANK_TRANSFER' | 'CASH';
-export const PAYMENT_METHODS: PaymentMethod[] = ['PAYSTACK', 'MPESA_MANUAL', 'BANK_TRANSFER', 'CASH'];
-export const MANUAL_PAYMENT_METHODS: ManualPaymentMethod[] = ['MPESA_MANUAL', 'BANK_TRANSFER', 'CASH'];
+export type PaymentMethod = 'PAYSTACK' | 'MPESA_MANUAL' | 'BANK_TRANSFER' | 'CASH' | 'CHEQUE';
+export type ManualPaymentMethod = 'MPESA_MANUAL' | 'BANK_TRANSFER' | 'CASH' | 'CHEQUE';
+export const PAYMENT_METHODS: PaymentMethod[] = ['PAYSTACK', 'MPESA_MANUAL', 'BANK_TRANSFER', 'CASH', 'CHEQUE'];
+export const MANUAL_PAYMENT_METHODS: ManualPaymentMethod[] = ['MPESA_MANUAL', 'BANK_TRANSFER', 'CASH', 'CHEQUE'];
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   PAYSTACK: 'Paystack (Online)',
   MPESA_MANUAL: 'M-Pesa (Manual)',
   BANK_TRANSFER: 'Bank Transfer',
   CASH: 'Cash',
+  CHEQUE: 'Cheque',
 };
 
 export type PaymentStatus = 'PENDING' | 'SUCCESS' | 'NEEDS_REVIEW' | 'FAILED';
@@ -517,6 +596,10 @@ export interface Invoice {
   } | null;
   academicYearId: { _id: string; name: string } | null;
   termName: TermName;
+  category?: InvoiceCategory;
+  title?: string;
+  description?: string;
+  isOptional?: boolean;
   items: InvoiceItem[];
   totalAmount: number;
   amountPaid: number;
@@ -552,6 +635,9 @@ export interface Payment {
     _id: string;
     invoiceNumber: string;
     termName: TermName;
+    category?: InvoiceCategory;
+    title?: string;
+    isOptional?: boolean;
     totalAmount: number;
     amountPaid: number;
     balance: number;
@@ -637,6 +723,58 @@ export interface PaystackVerifyResponse {
   payment: Payment;
   invoice: Invoice | null;
   alreadySettled: boolean;
+}
+
+export interface PaymentAccount {
+  _id?: string;
+  type: PaymentAccountType;
+  label: string;
+  bankOrProvider: string;
+  accountNumber: string;
+  accountName?: string;
+  branch?: string;
+  referenceFormat?: string;
+  isActive: boolean;
+}
+
+export interface ConfirmationContact {
+  officeName: string;
+  phone?: string;
+  whatsapp?: string;
+  email?: string;
+  officeHours?: string;
+  instructions: string;
+}
+
+export interface FinanceSettings {
+  _id?: string;
+  schoolId?: string;
+  onlinePaymentsEnabled: boolean;
+  paymentAccounts: PaymentAccount[];
+  confirmationContact: ConfirmationContact;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CreateExtraFeePayload {
+  title: string;
+  description?: string;
+  amount: number;
+  dueDate?: string;
+  isOptional: boolean;
+  academicYearId?: string;
+  termName: TermName;
+  targetType: ExtraFeeTargetType;
+  targetLevel?: CurriculumLevel;
+  targetGradeIds?: string[];
+  targetStreamIds?: string[];
+  targetStudentIds?: string[];
+}
+
+export interface CreateExtraFeeResult {
+  created: number;
+  title: string;
+  totalExpected: number;
 }
 
 // ---------------------------------------------------------------- Sprint 5: CBE Assessments

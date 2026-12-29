@@ -13,10 +13,14 @@ import type {
   AttendanceSheetResponse,
   AuthUser,
   BoardingStatus,
+  BulkCreateStreamsPayload,
+  BulkCreateStreamsResult,
   BulkUpsertAssessmentsPayload,
   BulkUpsertAttendancePayload,
   CreateAnnouncementPayload,
   CreateAssignmentPayload,
+  CreateExtraFeePayload,
+  CreateExtraFeeResult,
   CreateFeeStructurePayload,
   CreatePortfolioPayload,
   CreateStaffPayload,
@@ -24,11 +28,13 @@ import type {
   CurriculumLevel,
   DashboardOverview,
   FeeStructure,
+  FinanceSettings,
   Gender,
   GenerateInvoicesPayload,
   GenerateInvoicesResult,
   Grade,
   Invoice,
+  InvoiceCategory,
   InvoiceStatus,
   LearningArea,
   LoginResponse,
@@ -50,9 +56,12 @@ import type {
   PromoteStudentsResult,
   ReportCardResponse,
   Role,
+  RolloverYearPayload,
+  RolloverYearResult,
   School,
   SchoolSummary,
   SeedCbeResult,
+  SeedStrandsResult,
   StaffAttendanceSummaryResponse,
   StaffMember,
   StaffReportCardsResponse,
@@ -211,22 +220,36 @@ export const academicsApi = {
   deleteYear: async (id: string) => void (await api.delete(`/academics/years/${id}`)),
   activateYear: async (id: string, termName?: TermName) =>
     (await api.post<ApiEnvelope<{ year: AcademicYear }>>(`/academics/years/${id}/activate`, { termName })).data.data.year,
+  rolloverYear: async (payload: RolloverYearPayload) =>
+    (await api.post<ApiEnvelope<RolloverYearResult> & { message: string }>('/academics/years/rollover', payload)).data,
 
   // grades & streams
-  seedCbe: async () => (await api.post<ApiEnvelope<SeedCbeResult> & { message: string }>('/academics/seed-cbe')).data,
+  seedCbe: async (payload?: { includeStarterStrands?: boolean }) =>
+    (
+      await api.post<ApiEnvelope<SeedCbeResult> & { message: string }>(
+        '/academics/seed-cbe',
+        payload ?? { includeStarterStrands: true },
+      )
+    ).data,
   listGrades: async () => (await api.get<ApiEnvelope<{ grades: Grade[] }>>('/academics/grades')).data.data.grades,
+  createGrade: async (name: string) =>
+    (await api.post<ApiEnvelope<{ grade: Grade }>>('/academics/grades', { name })).data.data.grade,
   listStreams: async () => (await api.get<ApiEnvelope<{ streams: Stream[] }>>('/academics/streams')).data.data.streams,
   listTeachers: async () =>
     (await api.get<ApiEnvelope<{ teachers: TeacherOption[] }>>('/academics/teachers')).data.data.teachers,
   createStream: async (payload: StreamInput) =>
     (await api.post<ApiEnvelope<{ stream: Stream }>>('/academics/streams', payload)).data.data.stream,
+  bulkCreateStreams: async (payload: BulkCreateStreamsPayload) =>
+    (await api.post<ApiEnvelope<BulkCreateStreamsResult> & { message: string }>('/academics/streams/bulk', payload))
+      .data,
   updateStream: async (id: string, payload: StreamInput) =>
     (await api.patch<ApiEnvelope<{ stream: Stream }>>(`/academics/streams/${id}`, payload)).data.data.stream,
   deleteStream: async (id: string) => void (await api.delete(`/academics/streams/${id}`)),
 
   // learning areas, strands, sub-strands
-  listLearningAreas: async () =>
-    (await api.get<ApiEnvelope<{ learningAreas: LearningArea[] }>>('/academics/learning-areas')).data.data.learningAreas,
+  listLearningAreas: async (params?: { level?: CurriculumLevel; includeStrands?: boolean }) =>
+    (await api.get<ApiEnvelope<{ learningAreas: LearningArea[] }>>('/academics/learning-areas', { params })).data.data
+      .learningAreas,
   createLearningArea: async (payload: LearningAreaInput) =>
     (await api.post<ApiEnvelope<{ learningArea: LearningArea }>>('/academics/learning-areas', payload)).data.data
       .learningArea,
@@ -234,6 +257,9 @@ export const academicsApi = {
     (await api.patch<ApiEnvelope<{ learningArea: LearningArea }>>(`/academics/learning-areas/${id}`, payload)).data
       .data.learningArea,
   deleteLearningArea: async (id: string) => void (await api.delete(`/academics/learning-areas/${id}`)),
+  seedLearningAreaStrands: async (laId: string) =>
+    (await api.post<ApiEnvelope<SeedStrandsResult> & { message: string }>(`/academics/learning-areas/${laId}/seed-strands`))
+      .data,
   addStrand: async (laId: string, payload: StrandInput) =>
     (await api.post<ApiEnvelope<{ learningArea: LearningArea }>>(`/academics/learning-areas/${laId}/strands`, payload))
       .data.data.learningArea,
@@ -295,9 +321,16 @@ export const studentsApi = {
     (await api.post<ApiEnvelope<PromoteStudentsResult> & { message: string }>('/students/promote', payload)).data,
 };
 
-// ---- Finance & Paystack (Sprint 4)
+// ---- Finance & Paystack (Sprint 4 + Manual-First Upgrade)
 
 export const financeApi = {
+  // Settings (payment accounts, confirmation contact, onlinePaymentsEnabled)
+  getSettings: async () =>
+    (await api.get<ApiEnvelope<{ settings: FinanceSettings }>>('/finance/settings')).data.data.settings,
+  updateSettings: async (payload: Omit<FinanceSettings, '_id' | 'schoolId' | 'createdAt' | 'updatedAt'>) =>
+    (await api.put<ApiEnvelope<{ settings: FinanceSettings }> & { message: string }>('/finance/settings', payload))
+      .data,
+
   // Fee structures
   listFeeStructures: async (params?: { academicYearId?: string; termName?: TermName; level?: CurriculumLevel }) =>
     (await api.get<ApiEnvelope<{ feeStructures: FeeStructure[] }>>('/finance/fee-structures', { params })).data.data
@@ -310,16 +343,19 @@ export const financeApi = {
       .data.feeStructure,
   deleteFeeStructure: async (id: string) => void (await api.delete(`/finance/fee-structures/${id}`)),
 
-  // Invoices
+  // Invoices & extra/ad-hoc fees
   generateInvoices: async (payload: GenerateInvoicesPayload) =>
     (await api.post<ApiEnvelope<GenerateInvoicesResult> & { message: string }>('/finance/invoices/generate', payload))
       .data,
+  createExtraFee: async (payload: CreateExtraFeePayload) =>
+    (await api.post<ApiEnvelope<CreateExtraFeeResult> & { message: string }>('/finance/extra-fees', payload)).data,
   listInvoices: async (params?: {
     page?: number;
     limit?: number;
     academicYearId?: string;
     termName?: TermName;
     status?: InvoiceStatus;
+    category?: InvoiceCategory;
     gradeId?: string;
     studentId?: string;
     search?: string;

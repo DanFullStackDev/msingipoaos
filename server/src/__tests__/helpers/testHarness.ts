@@ -7,6 +7,7 @@ import { Assessment } from '../../models/Assessment';
 import { Attendance } from '../../models/Attendance';
 import { Counter } from '../../models/Counter';
 import { FeeStructure } from '../../models/FeeStructure';
+import { FinanceSettings } from '../../models/FinanceSettings';
 import { Grade } from '../../models/Grade';
 import { Invoice } from '../../models/Invoice';
 import { LearningArea } from '../../models/LearningArea';
@@ -47,6 +48,7 @@ export async function connectTestDb(): Promise<void> {
       TeacherAssignment.init(),
       Counter.init(),
       FeeStructure.init(),
+      FinanceSettings.init(),
       Invoice.init(),
       Payment.init(),
       Assessment.init(),

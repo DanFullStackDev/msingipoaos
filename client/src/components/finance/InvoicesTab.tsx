@@ -11,6 +11,7 @@ import {
   CreditCard,
   FileSpreadsheet,
   Loader2,
+  PlusCircle,
   Receipt,
   Search,
   X,
@@ -32,17 +33,22 @@ import { useAsync } from '@/hooks/useAsync';
 import { financeApi } from '@/lib/api';
 import { formatKes } from '@/lib/format';
 import {
+  INVOICE_CATEGORIES,
+  INVOICE_CATEGORY_LABELS,
   INVOICE_STATUSES,
   INVOICE_STATUS_LABELS,
   TERM_NAMES,
   type AcademicYear,
   type Grade,
   type Invoice,
+  type InvoiceCategory,
   type InvoiceStatus,
   type InvoiceSummary,
   type Payment,
+  type Stream,
   type TermName,
 } from '@/types';
+import { ExtraFeeDialog } from './ExtraFeeDialog';
 import { GenerateInvoicesDialog } from './GenerateInvoicesDialog';
 import { ManualPaymentDialog } from './ManualPaymentDialog';
 import { PaystackPayDialog } from './PaystackPayDialog';
@@ -58,22 +64,28 @@ const STATUS_BADGE: Record<InvoiceStatus, string> = {
 export function InvoicesTab({
   years,
   grades,
+  streams,
+  onlinePaymentsEnabled,
   onSummaryChange,
   onPaymentsChanged,
 }: {
   years: AcademicYear[];
   grades: Grade[];
+  streams: Stream[];
+  onlinePaymentsEnabled: boolean;
   onSummaryChange: (summary: InvoiceSummary) => void;
   onPaymentsChanged: () => void;
 }) {
   const [searchInput, setSearchInput] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
   const [termFilter, setTermFilter] = useState('ALL');
+  const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [gradeFilter, setGradeFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [page, setPage] = useState(1);
 
   const [genOpen, setGenOpen] = useState(false);
+  const [extraOpen, setExtraOpen] = useState(false);
   const [manualInvoice, setManualInvoice] = useState<Invoice | null>(null);
   const [paystackInvoice, setPaystackInvoice] = useState<Invoice | null>(null);
   const [voidTarget, setVoidTarget] = useState<Invoice | null>(null);
@@ -85,19 +97,22 @@ export function InvoicesTab({
       page,
       limit: 25,
       termName: termFilter === 'ALL' ? undefined : (termFilter as TermName),
+      category: categoryFilter === 'ALL' ? undefined : (categoryFilter as InvoiceCategory),
       gradeId: gradeFilter === 'ALL' ? undefined : gradeFilter,
       status: statusFilter === 'ALL' ? undefined : (statusFilter as InvoiceStatus),
       search: appliedSearch || undefined,
     });
     onSummaryChange(res.summary);
     return res;
-  }, [page, termFilter, gradeFilter, statusFilter, appliedSearch, onSummaryChange]);
+  }, [page, termFilter, categoryFilter, gradeFilter, statusFilter, appliedSearch, onSummaryChange]);
 
   const { data, loading, error, reload } = useAsync(fetcher);
 
   const invoices = data?.invoices ?? [];
   const pagination = data?.pagination ?? { page: 1, limit: 25, total: 0, totalPages: 1 };
-  const hasFilters = Boolean(appliedSearch || termFilter !== 'ALL' || gradeFilter !== 'ALL' || statusFilter !== 'ALL');
+  const hasFilters = Boolean(
+    appliedSearch || termFilter !== 'ALL' || categoryFilter !== 'ALL' || gradeFilter !== 'ALL' || statusFilter !== 'ALL',
+  );
 
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -109,6 +124,7 @@ export function InvoicesTab({
     setSearchInput('');
     setAppliedSearch('');
     setTermFilter('ALL');
+    setCategoryFilter('ALL');
     setGradeFilter('ALL');
     setStatusFilter('ALL');
     setPage(1);
@@ -121,9 +137,18 @@ export function InvoicesTab({
           {pagination.total} invoice{pagination.total === 1 ? '' : 's'}
           {hasFilters ? ' matching filters' : ' across the school'}.
         </p>
-        <Button className="h-10 self-start font-semibold sm:self-auto" onClick={() => setGenOpen(true)}>
-          <FileSpreadsheet className="size-4" /> Bulk Generate Term Invoices
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            className="h-10 border-emerald-200 bg-emerald-50/70 font-semibold text-emerald-800 hover:bg-emerald-100"
+            onClick={() => setExtraOpen(true)}
+          >
+            <PlusCircle className="size-4 text-emerald-600" /> Introduce Extra Fee
+          </Button>
+          <Button className="h-10 font-semibold" onClick={() => setGenOpen(true)}>
+            <FileSpreadsheet className="size-4" /> Bulk Generate Term Invoices
+          </Button>
+        </div>
       </div>
 
       {notice && (
@@ -156,8 +181,21 @@ export function InvoicesTab({
             </Button>
           </form>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:flex lg:items-center">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:items-center">
             <div className="lg:w-36">
+              <SimpleSelect
+                value={categoryFilter}
+                onValueChange={(v) => {
+                  setCategoryFilter(v);
+                  setPage(1);
+                }}
+                options={[
+                  { value: 'ALL', label: 'All fees' },
+                  ...INVOICE_CATEGORIES.map((c) => ({ value: c, label: INVOICE_CATEGORY_LABELS[c] })),
+                ]}
+              />
+            </div>
+            <div className="lg:w-32">
               <SimpleSelect
                 value={termFilter}
                 onValueChange={(v) => {
@@ -170,7 +208,7 @@ export function InvoicesTab({
                 ]}
               />
             </div>
-            <div className="lg:w-36">
+            <div className="lg:w-32">
               <SimpleSelect
                 value={gradeFilter}
                 onValueChange={(v) => {
@@ -183,7 +221,7 @@ export function InvoicesTab({
                 ]}
               />
             </div>
-            <div className="lg:w-36">
+            <div className="lg:w-32">
               <SimpleSelect
                 value={statusFilter}
                 onValueChange={(v) => {
@@ -248,8 +286,32 @@ export function InvoicesTab({
 
                 return (
                   <TableRow key={inv._id}>
-                    <TableCell className="font-mono text-xs font-medium text-slate-700">
-                      {inv.invoiceNumber}
+                    <TableCell>
+                      <div className="font-mono text-xs font-medium text-slate-700">{inv.invoiceNumber}</div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        <Badge
+                          className={
+                            inv.category === 'EXTRA_FEE'
+                              ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200'
+                              : 'bg-slate-100 text-slate-700 ring-1 ring-slate-200'
+                          }
+                        >
+                          {inv.category === 'EXTRA_FEE' ? 'Extra Fee' : 'Term Fee'}
+                        </Badge>
+                        {inv.isOptional && (
+                          <Badge className="bg-amber-50 text-amber-800 ring-1 ring-amber-200">Optional</Badge>
+                        )}
+                      </div>
+                      {inv.category === 'EXTRA_FEE' && inv.title && (
+                        <p className="mt-1 max-w-44 truncate text-xs font-medium text-slate-800" title={inv.title}>
+                          {inv.title}
+                        </p>
+                      )}
+                      {inv.category === 'EXTRA_FEE' && inv.description && (
+                        <p className="max-w-44 truncate text-[11px] text-slate-500" title={inv.description}>
+                          {inv.description}
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell>
                       {s ? (
@@ -306,15 +368,17 @@ export function InvoicesTab({
                               className="h-8 gap-1"
                               onClick={() => setManualInvoice(inv)}
                             >
-                              <Banknote className="size-3.5 text-primary" /> Record
+                              <Banknote className="size-3.5 text-primary" /> Record Payment
                             </Button>
-                            <Button
-                              size="sm"
-                              className="h-8 gap-1 font-medium"
-                              onClick={() => setPaystackInvoice(inv)}
-                            >
-                              <CreditCard className="size-3.5" /> Paystack
-                            </Button>
+                            {onlinePaymentsEnabled && (
+                              <Button
+                                size="sm"
+                                className="h-8 gap-1 font-medium"
+                                onClick={() => setPaystackInvoice(inv)}
+                              >
+                                <CreditCard className="size-3.5" /> Paystack
+                              </Button>
+                            )}
                           </>
                         )}
                         {canVoid && (
@@ -376,6 +440,18 @@ export function InvoicesTab({
         }}
       />
 
+      <ExtraFeeDialog
+        open={extraOpen}
+        onOpenChange={setExtraOpen}
+        years={years}
+        grades={grades}
+        streams={streams}
+        onCreated={(msg) => {
+          setNotice(msg);
+          reload();
+        }}
+      />
+
       <ManualPaymentDialog
         open={!!manualInvoice}
         onOpenChange={(open) => !open && setManualInvoice(null)}
@@ -388,11 +464,13 @@ export function InvoicesTab({
         }}
       />
 
-      <PaystackPayDialog
-        open={!!paystackInvoice}
-        onOpenChange={(open) => !open && setPaystackInvoice(null)}
-        invoice={paystackInvoice}
-      />
+      {onlinePaymentsEnabled && (
+        <PaystackPayDialog
+          open={!!paystackInvoice}
+          onOpenChange={(open) => !open && setPaystackInvoice(null)}
+          invoice={paystackInvoice}
+        />
+      )}
 
       <ReceiptDialog
         open={!!receiptPayment}

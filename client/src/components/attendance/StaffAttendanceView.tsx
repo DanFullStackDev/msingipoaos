@@ -293,7 +293,7 @@ export function StaffAttendanceView() {
     const [grades, streams, learningAreas, assignRes] = await Promise.all([
       academicsApi.listGrades(),
       academicsApi.listStreams(),
-      academicsApi.listLearningAreas(),
+      academicsApi.listLearningAreas({ includeStrands: false }),
       isTeacher && userId
         ? staffApi.listAssignments({ teacherId: userId })
         : Promise.resolve({ academicYear: null, assignments: [] }),

@@ -161,7 +161,7 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
             <ReceiptText className="size-8 text-slate-300" />
             <p className="font-medium text-slate-900">No payments recorded yet</p>
             <p className="text-sm text-slate-500">
-              Verified Paystack transactions and manual payments will appear here.
+              Payments recorded by the Bursar (M-Pesa, Bank, Cash, or Cheque) will appear here.
             </p>
           </div>
         ) : (
@@ -200,8 +200,13 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
                         {p.studentId?.admissionNumber ?? ''}
                       </div>
                     </TableCell>
-                    <TableCell className="font-mono text-xs text-slate-600">
-                      {p.invoiceId?.invoiceNumber ?? '—'}
+                    <TableCell className="text-xs text-slate-600">
+                      <div className="font-mono">{p.invoiceId?.invoiceNumber ?? '—'}</div>
+                      {p.invoiceId?.title && (
+                        <div className="max-w-36 truncate text-[11px] font-medium text-slate-500" title={p.invoiceId.title}>
+                          {p.invoiceId.title}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell>
                       <Badge variant="secondary">{PAYMENT_METHOD_LABELS[p.method]}</Badge>

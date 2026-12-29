@@ -44,13 +44,22 @@ export const FINANCE_ACCESS_ROLES: Role[] = ['SCHOOL_ADMIN', 'BURSAR', 'PARENT']
 export const FEE_BOARDING_SCOPES = ['DAY', 'BOARDING', 'ALL'] as const;
 export type FeeBoardingScope = (typeof FEE_BOARDING_SCOPES)[number];
 
+export const INVOICE_CATEGORIES = ['TERM_FEE', 'EXTRA_FEE'] as const;
+export type InvoiceCategory = (typeof INVOICE_CATEGORIES)[number];
+
+export const PAYMENT_ACCOUNT_TYPES = ['MPESA_PAYBILL', 'MPESA_TILL', 'BANK', 'OTHER'] as const;
+export type PaymentAccountType = (typeof PAYMENT_ACCOUNT_TYPES)[number];
+
+export const EXTRA_FEE_TARGETS = ['SCHOOL', 'LEVEL', 'GRADE', 'STREAM', 'STUDENTS'] as const;
+export type ExtraFeeTargetType = (typeof EXTRA_FEE_TARGETS)[number];
+
 export const INVOICE_STATUSES = ['UNPAID', 'PARTIAL', 'PAID', 'VOID'] as const;
 export type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
 
-export const PAYMENT_METHODS = ['PAYSTACK', 'MPESA_MANUAL', 'BANK_TRANSFER', 'CASH'] as const;
+export const PAYMENT_METHODS = ['PAYSTACK', 'MPESA_MANUAL', 'BANK_TRANSFER', 'CASH', 'CHEQUE'] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
-export const MANUAL_PAYMENT_METHODS = ['MPESA_MANUAL', 'BANK_TRANSFER', 'CASH'] as const;
+export const MANUAL_PAYMENT_METHODS = ['MPESA_MANUAL', 'BANK_TRANSFER', 'CASH', 'CHEQUE'] as const;
 export type ManualPaymentMethod = (typeof MANUAL_PAYMENT_METHODS)[number];
 
 export const PAYMENT_STATUSES = ['PENDING', 'SUCCESS', 'FAILED', 'NEEDS_REVIEW'] as const;

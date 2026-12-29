@@ -51,6 +51,10 @@ export function ManualPaymentDialog({
   );
 }
 
+function getTodayEat(): string {
+  return new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10);
+}
+
 function ManualPaymentForm({
   invoice,
   onClose,
@@ -63,6 +67,7 @@ function ManualPaymentForm({
   const [amount, setAmount] = useState(String(invoice.balance));
   const [method, setMethod] = useState<string>('MPESA_MANUAL');
   const [reference, setReference] = useState('');
+  const [paidAt, setPaidAt] = useState(() => getTodayEat());
   const [notes, setNotes] = useState('');
   const [errors, setErrors] = useState<{ amount?: string; reference?: string }>({});
   const [serverError, setServerError] = useState<string | null>(null);
@@ -98,6 +103,7 @@ function ManualPaymentForm({
         amount: num,
         method: method as ManualPaymentMethod,
         reference: reference.trim(),
+        paidAt: paidAt ? `${paidAt}T12:00:00+03:00` : undefined,
         notes: notes.trim() || undefined,
       });
       onRecorded(res.data.payment, res.message);
@@ -116,6 +122,9 @@ function ManualPaymentForm({
         </DialogTitle>
         <DialogDescription>
           {studentName} — <span className="font-mono">{invoice.invoiceNumber}</span> ({invoice.termName})
+          {invoice.category === 'EXTRA_FEE' && invoice.title ? (
+            <span className="mt-1 block font-medium text-slate-700">Extra Fee: {invoice.title}</span>
+          ) : null}
         </DialogDescription>
       </DialogHeader>
 
@@ -153,16 +162,28 @@ function ManualPaymentForm({
           </div>
         </div>
 
-        <div className="space-y-1.5">
-          <Label htmlFor="mp-ref">Reference / Slip Code</Label>
-          <Input
-            id="mp-ref"
-            value={reference}
-            onChange={(e) => setReference(e.target.value.toUpperCase())}
-            placeholder="e.g. TJK82AB9CD or BANK-00123"
-            className="h-10 font-mono uppercase"
-          />
-          <FieldError message={errors.reference} />
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="mp-ref">Reference / Slip Code</Label>
+            <Input
+              id="mp-ref"
+              value={reference}
+              onChange={(e) => setReference(e.target.value.toUpperCase())}
+              placeholder="e.g. TJK82AB9CD or CHQ-00123"
+              className="h-10 font-mono uppercase"
+            />
+            <FieldError message={errors.reference} />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="mp-date">Payment Date</Label>
+            <Input
+              id="mp-date"
+              type="date"
+              value={paidAt}
+              onChange={(e) => setPaidAt(e.target.value)}
+              className="h-10"
+            />
+          </div>
         </div>
 
         <div className="space-y-1.5">

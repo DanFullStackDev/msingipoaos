@@ -1,19 +1,24 @@
 'use client';
 
 import { useCallback, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Loader2, Pencil, Plus, Sparkles, Trash2, User, Users } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Layers, Loader2, Pencil, Plus, Sparkles, Trash2, User, Users } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { useAsync } from '@/hooks/useAsync';
 import { academicsApi, getErrorMessage } from '@/lib/api';
+import { useAuthStore } from '@/store/authStore';
 import {
   CURRICULUM_LEVELS,
   CURRICULUM_LEVEL_HINTS,
   CURRICULUM_LEVEL_LABELS,
+  GRADE_CATALOG_OPTIONS,
+  SCHOOL_LEVEL_TO_CURRICULUM_LEVELS,
   type Grade,
   type Stream,
 } from '@/types';
+import { AddGradeDialog } from './AddGradeDialog';
+import { BulkStreamsDialog } from './BulkStreamsDialog';
 import { ConfirmDialog, ErrorAlert } from './shared';
 import { StreamDialog } from './StreamDialog';
 
@@ -43,21 +48,26 @@ export function GradesStreamsTab({
   canWrite,
   canSeed,
   canDelete,
-  onSeeded,
+  refreshToken = 0,
+  onChanged,
 }: {
   canWrite: boolean;
   canSeed: boolean;
   canDelete: boolean;
-  onSeeded: () => void;
+  refreshToken?: number;
+  onChanged?: () => void;
 }) {
+  const levelsOffered = useAuthStore((s) => s.school?.levelsOffered);
+
   const fetcher = useCallback(async () => {
+    void refreshToken;
     const [grades, streams, teachers] = await Promise.all([
       academicsApi.listGrades(),
       academicsApi.listStreams(),
       canWrite ? academicsApi.listTeachers() : Promise.resolve([]),
     ]);
     return { grades, streams, teachers };
-  }, [canWrite]);
+  }, [canWrite, refreshToken]);
   const { data, loading, error, reload } = useAsync(fetcher);
 
   const [seeding, setSeeding] = useState(false);
@@ -68,6 +78,8 @@ export function GradesStreamsTab({
     open: false,
     stream: null,
   });
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [addGradeOpen, setAddGradeOpen] = useState(false);
   const [toDelete, setToDelete] = useState<Stream | null>(null);
 
   async function seed() {
@@ -75,15 +87,15 @@ export function GradesStreamsTab({
     setActionError(null);
     setNotice(null);
     try {
-      const res = await academicsApi.seedCbe();
-      const { grades, learningAreas } = res.data;
+      const res = await academicsApi.seedCbe({ includeStarterStrands: true });
+      const { grades, learningAreas, strandsAdded = 0 } = res.data;
       setNotice(
-        grades.created + learningAreas.created === 0
+        grades.created + learningAreas.created + strandsAdded === 0
           ? 'Your CBE curriculum was already set up — nothing new to add.'
-          : `Added ${grades.created} grade${grades.created === 1 ? '' : 's'} and ${learningAreas.created} learning area${learningAreas.created === 1 ? '' : 's'}.`,
+          : `Added ${grades.created} grade${grades.created === 1 ? '' : 's'}, ${learningAreas.created} learning area${learningAreas.created === 1 ? '' : 's'}, and ${strandsAdded} KICD starter strand${strandsAdded === 1 ? '' : 's'}.`,
       );
       reload();
-      onSeeded();
+      onChanged?.();
     } catch (err) {
       setActionError(getErrorMessage(err));
     } finally {
@@ -98,6 +110,7 @@ export function GradesStreamsTab({
       await academicsApi.createStream({ gradeId: grade._id, name: 'Main', capacity: 40 });
       setNotice(`Created "${grade.name} Main" stream.`);
       reload();
+      onChanged?.();
     } catch (err) {
       setActionError(getErrorMessage(err));
     } finally {
@@ -119,6 +132,14 @@ export function GradesStreamsTab({
   const streamsByGrade = new Map<string, Stream[]>();
   streams.forEach((s) => streamsByGrade.set(s.gradeId, [...(streamsByGrade.get(s.gradeId) ?? []), s]));
 
+  const existingGradeNames = new Set(grades.map((g) => g.name));
+  const allowedLevels = levelsOffered?.length
+    ? new Set(levelsOffered.flatMap((sl) => SCHOOL_LEVEL_TO_CURRICULUM_LEVELS[sl]))
+    : new Set(CURRICULUM_LEVELS);
+  const availableGrades = GRADE_CATALOG_OPTIONS.filter(
+    (g) => allowedLevels.has(g.level) && !existingGradeNames.has(g.name),
+  );
+
   return (
     <div className="space-y-4">
       <ErrorAlert message={error ?? actionError} />
@@ -139,7 +160,14 @@ export function GradesStreamsTab({
             for each level. Safe to run more than once.
           </p>
           {canSeed ? (
-            <SeedButton prominent seeding={seeding} onSeed={() => void seed()} />
+            <div className="flex flex-wrap justify-center gap-2">
+              <SeedButton prominent seeding={seeding} onSeed={() => void seed()} />
+              {availableGrades.length > 0 && (
+                <Button variant="outline" className="h-12 px-5" onClick={() => setAddGradeOpen(true)}>
+                  <Plus className="size-4" /> Add Grade
+                </Button>
+              )}
+            </div>
           ) : (
             <p className="text-sm font-medium text-amber-700">Ask your School Admin to run the CBE setup.</p>
           )}
@@ -152,6 +180,16 @@ export function GradesStreamsTab({
             </p>
             <div className="flex flex-wrap gap-2">
               {canSeed && <SeedButton seeding={seeding} onSeed={() => void seed()} />}
+              {canWrite && availableGrades.length > 0 && (
+                <Button variant="outline" className="h-10" onClick={() => setAddGradeOpen(true)}>
+                  <Plus className="size-4" /> Add Grade
+                </Button>
+              )}
+              {canWrite && (
+                <Button variant="outline" className="h-10" onClick={() => setBulkOpen(true)}>
+                  <Layers className="size-4 text-primary" /> Bulk Create Streams
+                </Button>
+              )}
               {canWrite && (
                 <Button className="h-10 font-semibold" onClick={() => setDialog({ open: true, stream: null })}>
                   <Plus className="size-4" /> Add stream
@@ -299,7 +337,32 @@ export function GradesStreamsTab({
         teachers={teachers}
         stream={dialog.stream}
         defaultGradeId={dialog.gradeId}
-        onSaved={reload}
+        onSaved={() => {
+          reload();
+          onChanged?.();
+        }}
+      />
+
+      <BulkStreamsDialog
+        open={bulkOpen}
+        onOpenChange={setBulkOpen}
+        grades={grades}
+        onCreated={(msg) => {
+          setNotice(msg);
+          reload();
+          onChanged?.();
+        }}
+      />
+
+      <AddGradeDialog
+        open={addGradeOpen}
+        onOpenChange={setAddGradeOpen}
+        availableGrades={availableGrades}
+        onCreated={(name) => {
+          setNotice(`Added grade "${name}".`);
+          reload();
+          onChanged?.();
+        }}
       />
 
       <ConfirmDialog
@@ -310,6 +373,7 @@ export function GradesStreamsTab({
         onConfirm={async () => {
           await academicsApi.deleteStream(toDelete!._id);
           reload();
+          onChanged?.();
         }}
       />
     </div>

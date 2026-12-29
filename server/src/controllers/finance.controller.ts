@@ -6,6 +6,8 @@ import { env } from '../config/env';
 import {
   CURRICULUM_LEVELS,
   CurriculumLevel,
+  INVOICE_CATEGORIES,
+  InvoiceCategory,
   INVOICE_STATUSES,
   InvoiceStatus,
   PAYMENT_METHODS,
@@ -18,21 +20,25 @@ import {
 import { AcademicYear } from '../models/AcademicYear';
 import { nextSequence } from '../models/Counter';
 import { FeeStructure, IFeeStructure } from '../models/FeeStructure';
+import { DEFAULT_CONFIRMATION_INSTRUCTIONS, FinanceSettings } from '../models/FinanceSettings';
 import { Grade } from '../models/Grade';
 import { Invoice } from '../models/Invoice';
 import { Payment } from '../models/Payment';
 import { School } from '../models/School';
+import { Stream } from '../models/Stream';
 import { Student } from '../models/Student';
 import { User } from '../models/User';
 import * as paystackService from '../services/paystack.service';
 import { AppError, asyncHandler } from '../utils/http';
 import { getSchoolId, toObjectId } from '../utils/tenant';
 import {
+  createExtraFeeSchema,
   createFeeStructureSchema,
   generateInvoicesSchema,
   manualPaymentSchema,
   paystackInitSchema,
   updateFeeStructureSchema,
+  updateFinanceSettingsSchema,
 } from '../validators/finance.validators';
 
 const roundKes = (n: number) => Math.round(n * 100) / 100;
@@ -101,7 +107,7 @@ const populateInvoice = (q: ReturnType<typeof Invoice.findOne>) =>
 const populatePayment = (q: ReturnType<typeof Payment.findOne>) =>
   q
     .populate('studentId', 'firstName middleName lastName admissionNumber')
-    .populate('invoiceId', 'invoiceNumber termName totalAmount amountPaid balance status')
+    .populate('invoiceId', 'invoiceNumber termName category title isOptional totalAmount amountPaid balance status')
     .populate('recordedBy', 'firstName lastName role');
 
 // --------------------------------------------------------------- Paystack helper
@@ -464,6 +470,7 @@ export const generateInvoices = asyncHandler(async (req: Request, res: Response)
         schoolId,
         academicYearId: year._id,
         termName: input.termName,
+        category: { $ne: 'EXTRA_FEE' },
         status: { $in: ['UNPAID', 'PARTIAL', 'PAID'] },
         studentId: { $in: students.map((s) => s._id) },
       })
@@ -516,6 +523,8 @@ export const generateInvoices = asyncHandler(async (req: Request, res: Response)
         studentId: row.studentId,
         academicYearId: year._id,
         termName: input.termName,
+        category: 'TERM_FEE' as const,
+        isOptional: false,
         items: row.items,
         totalAmount: row.totalAmount,
         amountPaid: 0,
@@ -577,6 +586,12 @@ export const listInvoices = asyncHandler(async (req: Request, res: Response) => 
   if (typeof req.query.status === 'string' && req.query.status !== '') {
     if (!INVOICE_STATUSES.includes(req.query.status as InvoiceStatus)) throw new AppError(400, 'Invalid status filter');
     filter.status = req.query.status;
+  }
+  if (typeof req.query.category === 'string' && req.query.category !== '') {
+    if (!INVOICE_CATEGORIES.includes(req.query.category as InvoiceCategory)) {
+      throw new AppError(400, 'Invalid category filter');
+    }
+    filter.category = req.query.category === 'TERM_FEE' ? { $ne: 'EXTRA_FEE' } : 'EXTRA_FEE';
   }
 
   let allowedStudentIds: Types.ObjectId[] | null = null;
@@ -669,6 +684,7 @@ export const listInvoices = asyncHandler(async (req: Request, res: Response) => 
 
     filter.$or = [
       { invoiceNumber: rx },
+      { title: rx },
       ...(matchedStudents.length > 0 ? [{ studentId: { $in: matchedStudents.map((s) => s._id) } }] : []),
     ];
   }
@@ -831,10 +847,172 @@ export const recordManualPayment = asyncHandler(async (req: Request, res: Respon
   }
 });
 
+// --------------------------------------------------------------- Finance Settings
+
+export const getFinanceSettings = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const existing = await FinanceSettings.findOne({ schoolId }).lean();
+
+  const settings = existing
+    ? {
+        ...existing,
+        paymentAccounts:
+          req.user!.role === 'PARENT'
+            ? (existing.paymentAccounts ?? []).filter((a) => a.isActive !== false)
+            : (existing.paymentAccounts ?? []),
+        confirmationContact: {
+          officeName: existing.confirmationContact?.officeName || 'Accounts / Bursar Office',
+          phone: existing.confirmationContact?.phone,
+          whatsapp: existing.confirmationContact?.whatsapp,
+          email: existing.confirmationContact?.email,
+          officeHours: existing.confirmationContact?.officeHours,
+          instructions: existing.confirmationContact?.instructions || DEFAULT_CONFIRMATION_INSTRUCTIONS,
+        },
+      }
+    : {
+        schoolId,
+        onlinePaymentsEnabled: false,
+        paymentAccounts: [],
+        confirmationContact: {
+          officeName: 'Accounts / Bursar Office',
+          instructions: DEFAULT_CONFIRMATION_INSTRUCTIONS,
+        },
+      };
+
+  res.json({ success: true, data: { settings } });
+});
+
+export const updateFinanceSettings = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const input = req.body as z.infer<typeof updateFinanceSettingsSchema>;
+
+  const updateFields: Record<string, unknown> = {
+    schoolId,
+    paymentAccounts: input.paymentAccounts,
+    confirmationContact: {
+      officeName: input.confirmationContact.officeName || 'Accounts / Bursar Office',
+      ...(input.confirmationContact.phone ? { phone: input.confirmationContact.phone } : {}),
+      ...(input.confirmationContact.whatsapp ? { whatsapp: input.confirmationContact.whatsapp } : {}),
+      ...(input.confirmationContact.email ? { email: input.confirmationContact.email } : {}),
+      ...(input.confirmationContact.officeHours ? { officeHours: input.confirmationContact.officeHours } : {}),
+      instructions: input.confirmationContact.instructions || DEFAULT_CONFIRMATION_INSTRUCTIONS,
+    },
+  };
+
+  if (input.onlinePaymentsEnabled !== undefined) {
+    updateFields.onlinePaymentsEnabled = input.onlinePaymentsEnabled;
+  }
+
+  const settings = await FinanceSettings.findOneAndUpdate(
+    { schoolId },
+    { $set: updateFields },
+    { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true },
+  ).lean();
+
+  res.json({ success: true, message: 'Finance settings saved', data: { settings } });
+});
+
+// ------------------------------------------------------------------- Extra Fees
+
+export const createExtraFee = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const input = req.body as z.infer<typeof createExtraFeeSchema>;
+  const amount = roundKes(input.amount);
+
+  const year = await resolveAcademicYear(schoolId, input.academicYearId);
+  const studentFilter: Record<string, unknown> = { schoolId, status: 'ACTIVE' };
+
+  if (input.targetType === 'LEVEL') {
+    const grades = await Grade.find({ schoolId, level: input.targetLevel }).select('_id').lean();
+    if (grades.length === 0) {
+      throw new AppError(404, 'No grades found in the selected CBE level');
+    }
+    studentFilter.currentGradeId = { $in: grades.map((g) => g._id) };
+  } else if (input.targetType === 'GRADE') {
+    const uniqueIds = [...new Set(input.targetGradeIds ?? [])].map((id) => toObjectId(id, 'grade'));
+    const found = await Grade.find({ schoolId, _id: { $in: uniqueIds } }).select('_id').lean();
+    if (found.length !== uniqueIds.length) {
+      throw new AppError(404, 'One or more selected grades were not found');
+    }
+    studentFilter.currentGradeId = { $in: uniqueIds };
+  } else if (input.targetType === 'STREAM') {
+    const uniqueIds = [...new Set(input.targetStreamIds ?? [])].map((id) => toObjectId(id, 'stream'));
+    const found = await Stream.find({ schoolId, _id: { $in: uniqueIds } }).select('_id').lean();
+    if (found.length !== uniqueIds.length) {
+      throw new AppError(404, 'One or more selected streams were not found');
+    }
+    studentFilter.currentStreamId = { $in: uniqueIds };
+  } else if (input.targetType === 'STUDENTS') {
+    const uniqueIds = [...new Set(input.targetStudentIds ?? [])].map((id) => toObjectId(id, 'student'));
+    const found = await Student.find({ schoolId, _id: { $in: uniqueIds }, status: 'ACTIVE' }).select('_id').lean();
+    if (found.length !== uniqueIds.length) {
+      throw new AppError(404, 'One or more selected learners are not active in this school');
+    }
+    studentFilter._id = { $in: uniqueIds };
+  }
+
+  const students = await Student.find(studentFilter).select('_id').lean();
+  if (students.length === 0) {
+    throw new AppError(400, 'No active learners matched the selected target');
+  }
+
+  const yearTag = yearTagFromName(year.name);
+  const tCode = termShort(input.termName);
+
+  const session = await mongoose.startSession();
+  try {
+    let createdCount = 0;
+
+    await session.withTransaction(async () => {
+      const startSeq = await nextSequence(schoolId, `EXT-${yearTag}-${tCode}`, students.length, session);
+      const docs = students.map((s, idx) => ({
+        schoolId,
+        invoiceNumber: `EXT-${yearTag}-${tCode}-${String(startSeq + idx).padStart(4, '0')}`,
+        studentId: s._id,
+        academicYearId: year._id,
+        termName: input.termName,
+        category: 'EXTRA_FEE' as const,
+        title: input.title,
+        ...(input.description ? { description: input.description } : {}),
+        isOptional: input.isOptional,
+        items: [{ name: input.title, amount }],
+        totalAmount: amount,
+        amountPaid: 0,
+        balance: amount,
+        status: 'UNPAID' as const,
+        ...(input.dueDate ? { dueDate: input.dueDate } : {}),
+      }));
+
+      await Invoice.insertMany(docs, { session, ordered: true });
+      createdCount = docs.length;
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Introduced "${input.title}" for ${createdCount} learner${createdCount === 1 ? '' : 's'}`,
+      data: {
+        created: createdCount,
+        title: input.title,
+        totalExpected: roundKes(createdCount * amount),
+      },
+    });
+  } finally {
+    await session.endSession();
+  }
+});
+
 export const initializePaystackPayment = asyncHandler(async (req: Request, res: Response) => {
   const schoolId = getSchoolId(req);
   const input = req.body as z.infer<typeof paystackInitSchema>;
   const amount = roundKes(input.amount);
+
+  const settings = await FinanceSettings.findOne({ schoolId }).select('onlinePaymentsEnabled').lean();
+  if (!settings?.onlinePaymentsEnabled) {
+    throw new AppError(
+      403,
+      'Online payments are currently disabled for this school. Please pay via the school’s listed Bank or M-Pesa accounts.',
+    );
+  }
 
   const invoice = await Invoice.findOne({ _id: toObjectId(input.invoiceId, 'invoice'), schoolId }).lean();
   if (!invoice) throw new AppError(404, 'Invoice not found');
@@ -1086,7 +1264,7 @@ export const listPayments = asyncHandler(async (req: Request, res: Response) => 
   const [payments, total] = await Promise.all([
     Payment.find(filter)
       .populate('studentId', 'firstName middleName lastName admissionNumber')
-      .populate('invoiceId', 'invoiceNumber termName totalAmount amountPaid balance status')
+      .populate('invoiceId', 'invoiceNumber termName category title isOptional totalAmount amountPaid balance status')
       .populate('recordedBy', 'firstName lastName role')
       .sort({ createdAt: -1 })
       .skip(skip)

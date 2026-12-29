@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { SCHOOL_LEVEL_TO_CURRICULUM_LEVELS } from '../constants';
+import { getStarterStrands, mergeMissingStrands } from '../constants/cbeStrands';
 import { Assessment } from '../models/Assessment';
 import { Attendance } from '../models/Attendance';
 import { LearningArea } from '../models/LearningArea';
@@ -34,10 +35,14 @@ function formatBlockingCounts(counts: Array<[string, number]>): string {
 export const listLearningAreas = asyncHandler(async (req: Request, res: Response) => {
   const schoolId = getSchoolId(req);
   const { level } = levelQuerySchema.parse({ level: req.query.level });
-  const learningAreas = await LearningArea.find({ schoolId, ...(level ? { level } : {}) })
+  const includeStrands = req.query.includeStrands !== 'false';
+  const query = LearningArea.find({ schoolId, ...(level ? { level } : {}) })
     .sort({ level: 1, name: 1 })
-    .collation({ locale: 'en', strength: 2 })
-    .lean();
+    .collation({ locale: 'en', strength: 2 });
+  if (!includeStrands) {
+    query.select('-strands');
+  }
+  const learningAreas = await query.lean();
   res.json({ success: true, data: { learningAreas } });
 });
 
@@ -225,4 +230,36 @@ export const deleteStrand = asyncHandler(async (req: Request, res: Response) => 
   strand.deleteOne();
   await doc.save();
   res.json({ success: true, message: 'Strand deleted', data: { learningArea: doc.toJSON() } });
+});
+
+export const seedLearningAreaStrands = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const doc = await LearningArea.findOne({ _id: toObjectId(req.params.id), schoolId });
+  if (!doc) throw new AppError(404, 'Learning area not found');
+
+  const starters = getStarterStrands(doc.level, doc.code, doc.name);
+  if (starters.length === 0) {
+    throw new AppError(404, `No official KICD starter strands catalog is available for "${doc.name}"`);
+  }
+
+  const toAdd = mergeMissingStrands(doc.strands, starters);
+  if (toAdd.length > 0) {
+    for (const s of toAdd) {
+      doc.strands.push({ name: s.name, subStrands: s.subStrands });
+    }
+    await doc.save();
+  }
+
+  res.json({
+    success: true,
+    message:
+      toAdd.length > 0
+        ? `Added ${toAdd.length} KICD starter strand${toAdd.length === 1 ? '' : 's'}`
+        : 'All KICD starter strands are already present',
+    data: {
+      learningArea: doc.toJSON(),
+      added: toAdd.length,
+      skipped: starters.length - toAdd.length,
+    },
+  });
 });

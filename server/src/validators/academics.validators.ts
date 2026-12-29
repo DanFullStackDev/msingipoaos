@@ -58,6 +58,21 @@ export const activateYearSchema = z.object({
   termName: z.enum(TERM_NAMES).optional(),
 });
 
+export const rolloverYearSchema = z.object({
+  sourceYearId: z.string({ error: 'source academic year is required' }).regex(/^[a-fA-F0-9]{24}$/, 'Invalid source academic year'),
+  newYearName: trimmed('New year name', 30),
+  terms: termsInput,
+  setAsActive: z.boolean().optional().default(true),
+  cloneTeacherAssignments: z.boolean().optional().default(true),
+});
+
+export const seedCbeSchema = z
+  .object({
+    includeStarterStrands: z.boolean().optional().default(true),
+  })
+  .optional()
+  .default({ includeStarterStrands: true });
+
 // ---------------------------------------------------------------------- Grades
 
 export const createGradeSchema = z.object({
@@ -74,6 +89,28 @@ export const createStreamSchema = z.object({
   name: trimmed('Stream name', 40),
   capacity: z.coerce.number().int().min(1, 'Capacity must be at least 1').max(200).default(40),
   classTeacherId: objectIdString('class teacher').nullable().optional(),
+});
+
+export const bulkCreateStreamsSchema = z.object({
+  gradeIds: z
+    .array(objectIdString('grade'))
+    .max(20, 'Too many grades selected')
+    .optional()
+    .transform((ids) => (ids && ids.length > 0 ? [...new Set(ids)] : undefined)),
+  streamNames: z
+    .array(trimmed('Stream name', 40))
+    .min(1, 'Provide at least one stream name')
+    .max(20, 'Maximum 20 stream names per batch')
+    .transform((names) => {
+      const seen = new Set<string>();
+      return names.filter((n) => {
+        const k = n.toLowerCase();
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+    }),
+  capacity: z.coerce.number().int().min(1, 'Capacity must be at least 1').max(200).default(40),
 });
 
 export const updateStreamSchema = z

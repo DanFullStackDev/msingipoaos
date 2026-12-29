@@ -1,12 +1,13 @@
 'use client';
 
 import { useCallback, useState } from 'react';
-import { BookOpen, Layers, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { BookOpen, Layers, Loader2, Pencil, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { useAsync } from '@/hooks/useAsync';
-import { academicsApi } from '@/lib/api';
+import { academicsApi, getErrorMessage } from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
 import {
   CURRICULUM_LEVELS,
@@ -23,12 +24,16 @@ type LevelFilter = 'ALL' | CurriculumLevel;
 
 export function LearningAreasTab({
   canWrite,
+  canSeed,
   canDelete,
   refreshToken = 0,
+  onSeeded,
 }: {
   canWrite: boolean;
+  canSeed: boolean;
   canDelete: boolean;
   refreshToken?: number;
+  onSeeded?: () => void;
 }) {
   const levelsOffered = useAuthStore((s) => s.school?.levelsOffered);
   const offeredLevels: CurriculumLevel[] = levelsOffered?.length
@@ -44,6 +49,9 @@ export function LearningAreasTab({
   const { data: learningAreas, loading, error, reload, setData } = useAsync(fetcher);
 
   const [levelFilter, setLevelFilter] = useState<LevelFilter>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [seeding, setSeeding] = useState(false);
+  const [seedError, setSeedError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ open: boolean; learningArea: LearningArea | null }>({
     open: false,
     learningArea: null,
@@ -52,8 +60,31 @@ export function LearningAreasTab({
   const [toDelete, setToDelete] = useState<LearningArea | null>(null);
 
   const list = learningAreas ?? [];
-  const filtered = levelFilter === 'ALL' ? list : list.filter((la) => la.level === levelFilter);
+  const q = searchQuery.trim().toLowerCase();
+  const filtered = list.filter((la) => {
+    if (levelFilter !== 'ALL' && la.level !== levelFilter) return false;
+    if (!q) return true;
+    return (
+      la.name.toLowerCase().includes(q) ||
+      la.code.toLowerCase().includes(q) ||
+      la.strands.some((s) => s.name.toLowerCase().includes(q))
+    );
+  });
   const activeLa = activeLaId ? list.find((la) => la._id === activeLaId) ?? null : null;
+
+  async function handleQuickSeed() {
+    setSeeding(true);
+    setSeedError(null);
+    try {
+      await academicsApi.seedCbe({ includeStarterStrands: true });
+      reload();
+      onSeeded?.();
+    } catch (err) {
+      setSeedError(getErrorMessage(err));
+    } finally {
+      setSeeding(false);
+    }
+  }
 
   const countFor = (filter: LevelFilter) =>
     filter === 'ALL' ? list.length : list.filter((la) => la.level === filter).length;
@@ -78,50 +109,67 @@ export function LearningAreasTab({
         )}
       </div>
 
-      {/* Level filter bar */}
-      <div className="flex flex-wrap gap-2">
-        {(['ALL', ...offeredLevels] as LevelFilter[]).map((filter) => {
-          const active = levelFilter === filter;
-          const label = filter === 'ALL' ? 'All Levels' : CURRICULUM_LEVEL_LABELS[filter];
-          const count = countFor(filter);
-          return (
-            <button
-              key={filter}
-              type="button"
-              onClick={() => setLevelFilter(filter)}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-sm font-medium transition-colors ${
-                active
-                  ? 'border-[#0F172A] bg-[#0F172A] text-white'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <span>{label}</span>
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-xs leading-none ${
-                  active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-100 text-slate-500'
+      {/* Level filter bar + quick search */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap gap-2">
+          {(['ALL', ...offeredLevels] as LevelFilter[]).map((filter) => {
+            const active = levelFilter === filter;
+            const label = filter === 'ALL' ? 'All Levels' : CURRICULUM_LEVEL_LABELS[filter];
+            const count = countFor(filter);
+            return (
+              <button
+                key={filter}
+                type="button"
+                onClick={() => setLevelFilter(filter)}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-sm font-medium transition-colors ${
+                  active
+                    ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                {count}
-              </span>
-            </button>
-          );
-        })}
+                <span>{label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-xs leading-none ${
+                    active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
+          <Input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search subject, code, or strand…"
+            className="h-9 bg-white pl-9"
+          />
+        </div>
       </div>
 
-      <ErrorAlert message={error} />
+      <ErrorAlert message={error ?? seedError} />
 
       {loading && !learningAreas ? (
         <div className="flex items-center justify-center gap-2 py-16 text-sm text-slate-500">
           <Loader2 className="size-4 animate-spin" /> Loading learning areas…
         </div>
       ) : list.length === 0 ? (
-        <Card className="items-center gap-2 bg-white px-6 py-14 text-center">
+        <Card className="items-center gap-3 bg-white px-6 py-14 text-center">
           <BookOpen className="size-8 text-slate-300" />
           <p className="font-medium text-slate-900">No learning areas yet</p>
           <p className="max-w-md text-sm text-slate-500">
-            Run <strong>Auto-Setup CBE Curriculum</strong> on the Grades &amp; Streams tab to populate official KICD
-            learning areas, or add a learning area manually.
+            Set up official KICD learning areas and starter strands in one click, or add a learning area manually.
           </p>
+          {canSeed && (
+            <Button onClick={() => void handleQuickSeed()} disabled={seeding} className="h-11 px-5 font-semibold">
+              {seeding ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+              Auto-Setup CBE Curriculum
+            </Button>
+          )}
         </Card>
       ) : filtered.length === 0 ? (
         <Card className="items-center gap-2 bg-white px-6 py-14 text-center">

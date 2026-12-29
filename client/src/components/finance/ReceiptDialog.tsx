@@ -119,6 +119,11 @@ export function ReceiptDialog({
               <dt className="text-xs text-slate-500">Invoice</dt>
               <dd className="font-mono font-medium text-slate-900">
                 {payment.invoiceId?.invoiceNumber ?? '—'}
+                {payment.invoiceId?.title && (
+                  <span className="block font-sans text-xs font-normal text-slate-600">
+                    {payment.invoiceId.title}
+                  </span>
+                )}
               </dd>
             </div>
             <div>

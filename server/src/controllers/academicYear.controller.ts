@@ -5,13 +5,22 @@ import { AcademicYear } from '../models/AcademicYear';
 import { Assessment } from '../models/Assessment';
 import { Attendance } from '../models/Attendance';
 import { FeeStructure } from '../models/FeeStructure';
+import { Grade } from '../models/Grade';
 import { Invoice } from '../models/Invoice';
+import { LearningArea } from '../models/LearningArea';
 import { PortfolioItem } from '../models/PortfolioItem';
+import { Stream } from '../models/Stream';
 import { TeacherAssignment } from '../models/TeacherAssignment';
 import { TermReport } from '../models/TermReport';
+import { User } from '../models/User';
 import { AppError, asyncHandler } from '../utils/http';
 import { getSchoolId, toObjectId } from '../utils/tenant';
-import { activateYearSchema, createYearSchema, updateYearSchema } from '../validators/academics.validators';
+import {
+  activateYearSchema,
+  createYearSchema,
+  rolloverYearSchema,
+  updateYearSchema,
+} from '../validators/academics.validators';
 
 const sortTerms = <T extends { name: string }>(terms: T[]) =>
   [...terms].sort((a, b) => a.name.localeCompare(b.name));
@@ -72,14 +81,30 @@ export const listYears = asyncHandler(async (req: Request, res: Response) => {
   res.json({ success: true, data: { years } });
 });
 
-/** The school's active academic year + active term (used by the navbar). */
+/** The school's active academic year + active term + smart EAT term-transition suggestion. */
 export const getCurrent = asyncHandler(async (req: Request, res: Response) => {
   const schoolId = getSchoolId(req);
   const year = await AcademicYear.findOne({ schoolId, isCurrent: true }).lean();
   const term = year?.terms.find((t) => t.isCurrent) ?? null;
+
+  let suggestedTerm: { name: string; startDate: Date; endDate: Date } | null = null;
+  if (year) {
+    const today = todayIsoEAT();
+    const matchingToday = year.terms.find(
+      (t) => toIsoDateEAT(new Date(t.startDate)) <= today && today <= toIsoDateEAT(new Date(t.endDate)),
+    );
+    if (matchingToday && matchingToday.name !== term?.name) {
+      suggestedTerm = {
+        name: matchingToday.name,
+        startDate: matchingToday.startDate,
+        endDate: matchingToday.endDate,
+      };
+    }
+  }
+
   res.json({
     success: true,
-    data: { year: year ? { _id: year._id, name: year.name } : null, term },
+    data: { year: year ? { _id: year._id, name: year.name } : null, term, suggestedTerm },
   });
 });
 
@@ -287,6 +312,129 @@ export const activateYear = asyncHandler(async (req: Request, res: Response) => 
     });
 
     res.json({ success: true, message: 'Active year and term updated', data: { year: result.toJSON() } });
+  } finally {
+    await session.endSession();
+  }
+});
+
+/**
+ * One-click year-end rollover: creates the next academic year and optionally
+ * clones active teacher subject assignments from `sourceYearId`.
+ */
+export const rolloverYear = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const input = req.body as z.infer<typeof rolloverYearSchema>;
+  const sourceYearId = toObjectId(input.sourceYearId, 'source academic year');
+
+  const sourceYear = await AcademicYear.findOne({ _id: sourceYearId, schoolId }).select('_id name').lean();
+  if (!sourceYear) throw new AppError(404, 'Source academic year not found');
+
+  await assertNoActiveYearOverlap(schoolId, input.terms);
+
+  const today = todayIsoEAT();
+  const chosenTerm =
+    sortTerms(input.terms).find(
+      (t) => toIsoDateEAT(new Date(t.startDate)) <= today && today <= toIsoDateEAT(new Date(t.endDate)),
+    )?.name ?? 'Term 1';
+
+  const session = await mongoose.startSession();
+  try {
+    let createdYear!: InstanceType<typeof AcademicYear>;
+    let clonedAssignmentsCount = 0;
+
+    await session.withTransaction(async () => {
+      if (input.setAsActive) {
+        await AcademicYear.updateMany(
+          { schoolId, isCurrent: true },
+          { $set: { isCurrent: false, 'terms.$[].isCurrent': false } },
+          { session },
+        );
+      }
+
+      const [newYear] = await AcademicYear.create(
+        [
+          {
+            schoolId,
+            name: input.newYearName,
+            isCurrent: input.setAsActive,
+            status: 'ACTIVE',
+            terms: input.terms.map((t) => ({
+              ...t,
+              isCurrent: input.setAsActive && t.name === chosenTerm,
+            })),
+          },
+        ],
+        { session },
+      );
+      createdYear = newYear;
+
+      if (input.cloneTeacherAssignments) {
+        const sourceAssignments = await TeacherAssignment.find({
+          schoolId,
+          academicYearId: sourceYear._id,
+        })
+          .session(session)
+          .lean();
+
+        if (sourceAssignments.length > 0) {
+          const teacherIds = [...new Set(sourceAssignments.map((a) => String(a.teacherId)))].map(
+            (id) => new Types.ObjectId(id),
+          );
+          const [activeTeachers, grades, streams, learningAreas] = await Promise.all([
+            User.find({
+              _id: { $in: teacherIds },
+              schoolId,
+              isActive: true,
+              role: { $in: ['CLASS_TEACHER', 'SUBJECT_TEACHER'] },
+            })
+              .select('_id')
+              .session(session)
+              .lean(),
+            Grade.find({ schoolId }).select('_id').session(session).lean(),
+            Stream.find({ schoolId }).select('_id').session(session).lean(),
+            LearningArea.find({ schoolId }).select('_id').session(session).lean(),
+          ]);
+
+          const activeTeacherSet = new Set(activeTeachers.map((t) => String(t._id)));
+          const gradeSet = new Set(grades.map((g) => String(g._id)));
+          const streamSet = new Set(streams.map((s) => String(s._id)));
+          const laSet = new Set(learningAreas.map((la) => String(la._id)));
+
+          const clones = sourceAssignments
+            .filter(
+              (a) =>
+                activeTeacherSet.has(String(a.teacherId)) &&
+                gradeSet.has(String(a.gradeId)) &&
+                streamSet.has(String(a.streamId)) &&
+                laSet.has(String(a.learningAreaId)),
+            )
+            .map((a) => ({
+              schoolId,
+              academicYearId: newYear._id,
+              teacherId: a.teacherId,
+              gradeId: a.gradeId,
+              streamId: a.streamId,
+              learningAreaId: a.learningAreaId,
+            }));
+
+          if (clones.length > 0) {
+            await TeacherAssignment.insertMany(clones, { session, ordered: true });
+            clonedAssignmentsCount = clones.length;
+          }
+        }
+      }
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Rolled over to "${createdYear.name}"${clonedAssignmentsCount > 0 ? ` and cloned ${clonedAssignmentsCount} active teacher assignment${clonedAssignmentsCount === 1 ? '' : 's'}` : ''}`,
+      data: { year: createdYear.toJSON(), clonedAssignmentsCount },
+    });
+  } catch (err) {
+    if ((err as { code?: number })?.code === 11000) {
+      throw new AppError(409, `An academic year named "${input.newYearName}" already exists`);
+    }
+    throw err;
   } finally {
     await session.endSession();
   }
