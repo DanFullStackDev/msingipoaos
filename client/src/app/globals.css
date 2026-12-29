@@ -139,11 +139,25 @@
   }
   #printable-receipt,
   #printable-receipt *,
+  #printable-statement,
+  #printable-statement *,
   #printable-report-card,
   #printable-report-card * {
     visibility: visible;
   }
   #printable-receipt,
+  #printable-statement {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    padding: 0;
+    overflow: visible !important;
+    z-index: 9999;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
   #printable-report-card {
     position: absolute;
     left: 0;

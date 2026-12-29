@@ -62,7 +62,7 @@ export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 export const MANUAL_PAYMENT_METHODS = ['MPESA_MANUAL', 'BANK_TRANSFER', 'CASH', 'CHEQUE'] as const;
 export type ManualPaymentMethod = (typeof MANUAL_PAYMENT_METHODS)[number];
 
-export const PAYMENT_STATUSES = ['PENDING', 'SUCCESS', 'FAILED', 'NEEDS_REVIEW'] as const;
+export const PAYMENT_STATUSES = ['PENDING', 'SUCCESS', 'FAILED', 'NEEDS_REVIEW', 'REVERSED'] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 export const ASSESSMENT_STAFF_ROLES: Role[] = [

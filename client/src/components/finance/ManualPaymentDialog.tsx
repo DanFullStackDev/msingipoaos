@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Banknote, Loader2 } from 'lucide-react';
+import { AlertTriangle, Banknote, ChevronDown, ChevronUp, Loader2, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -16,7 +16,8 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { ErrorAlert, FieldError, SimpleSelect } from '@/components/academics/shared';
 import { financeApi, getErrorMessage } from '@/lib/api';
-import { formatKes } from '@/lib/format';
+import { formatDate, formatKes } from '@/lib/format';
+import { parseMpesaSms, type ParsedMpesaSms } from '@/lib/mpesaParser';
 import {
   MANUAL_PAYMENT_METHODS,
   PAYMENT_METHOD_LABELS,
@@ -69,6 +70,9 @@ function ManualPaymentForm({
   const [reference, setReference] = useState('');
   const [paidAt, setPaidAt] = useState(() => getTodayEat());
   const [notes, setNotes] = useState('');
+  const [smsOpen, setSmsOpen] = useState(false);
+  const [smsText, setSmsText] = useState('');
+  const [parsedSms, setParsedSms] = useState<ParsedMpesaSms | null>(null);
   const [errors, setErrors] = useState<{ amount?: string; reference?: string }>({});
   const [serverError, setServerError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -78,6 +82,27 @@ function ManualPaymentForm({
         .filter(Boolean)
         .join(' ')
     : 'Learner';
+
+  function applyParsed(parsed: ParsedMpesaSms) {
+    setMethod('MPESA_MANUAL');
+    if (parsed.reference) setReference(parsed.reference);
+    if (parsed.amount !== undefined) setAmount(String(parsed.amount));
+    if (parsed.paidAt) setPaidAt(parsed.paidAt);
+    if (parsed.senderNote) setNotes((curr) => curr.trim() || parsed.senderNote!);
+    setErrors({});
+  }
+
+  function handleSmsChange(next: string) {
+    setSmsText(next);
+    const parsed = parseMpesaSms(next);
+    setParsedSms(parsed);
+    if (parsed && (parsed.reference || parsed.amount)) {
+      applyParsed(parsed);
+    }
+  }
+
+  const numericAmount = Number(amount);
+  const exceedsBalance = Number.isFinite(numericAmount) && numericAmount > invoice.balance;
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -132,6 +157,63 @@ function ManualPaymentForm({
         <span className="text-slate-600">Outstanding balance</span>
         <span className="font-semibold text-red-600">{formatKes(invoice.balance)}</span>
       </div>
+
+      {/* Paste M-Pesa SMS Auto-Fill */}
+      <div className="overflow-hidden rounded-lg border border-emerald-200 bg-emerald-50/40">
+        <button
+          type="button"
+          onClick={() => setSmsOpen((v) => !v)}
+          className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-semibold text-emerald-900 hover:bg-emerald-50"
+        >
+          <span className="flex items-center gap-1.5">
+            <Sparkles className="size-3.5 text-emerald-600" /> Paste M-Pesa SMS to auto-fill
+          </span>
+          {smsOpen ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+        </button>
+        {smsOpen && (
+          <div className="space-y-2 border-t border-emerald-200/70 p-3">
+            <Textarea
+              value={smsText}
+              onChange={(e) => handleSmsChange(e.target.value)}
+              placeholder="Paste the Safaricom M-Pesa confirmation SMS here (e.g. UA94K7L2M1 Confirmed. Ksh15,000.00 sent to...)"
+              className="min-h-18 bg-white text-xs"
+            />
+            {parsedSms && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-white px-2.5 py-1.5 text-[11px] text-emerald-900">
+                <span>
+                  <strong>Detected:</strong>{' '}
+                  {[
+                    parsedSms.reference,
+                    parsedSms.amount !== undefined ? formatKes(parsedSms.amount) : null,
+                    parsedSms.paidAt ? formatDate(`${parsedSms.paidAt}T00:00:00Z`) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-6 border-emerald-300 px-2 text-[11px] text-emerald-800 hover:bg-emerald-50"
+                  onClick={() => applyParsed(parsedSms)}
+                >
+                  Apply
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {exceedsBalance && (
+        <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+          <span>
+            Entered amount ({formatKes(numericAmount)}) exceeds this invoice’s remaining balance of{' '}
+            <strong>{formatKes(invoice.balance)}</strong>. Adjust the amount to match this invoice before saving.
+          </span>
+        </div>
+      )}
 
       <form onSubmit={onSubmit} className="space-y-4" noValidate>
         <ErrorAlert message={serverError} />

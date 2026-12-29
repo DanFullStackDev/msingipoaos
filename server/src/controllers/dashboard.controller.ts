@@ -30,6 +30,9 @@ async function getFinanceSummary(
       totalCollected: 0,
       totalBalance: 0,
       collectionRate: 0,
+      optionalBilled: 0,
+      optionalCollected: 0,
+      optionalBalance: 0,
       unpaidCount: 0,
       partialCount: 0,
       paidCount: 0,
@@ -49,6 +52,9 @@ async function getFinanceSummary(
     totalBilled: number;
     totalCollected: number;
     totalBalance: number;
+    optionalBilled: number;
+    optionalCollected: number;
+    optionalBalance: number;
     unpaidCount: number;
     partialCount: number;
     paidCount: number;
@@ -57,12 +63,27 @@ async function getFinanceSummary(
     {
       $group: {
         _id: null,
-        totalBilled: { $sum: '$totalAmount' },
-        totalCollected: { $sum: '$amountPaid' },
-        totalBalance: { $sum: '$balance' },
-        unpaidCount: { $sum: { $cond: [{ $eq: ['$status', 'UNPAID'] }, 1, 0] } },
-        partialCount: { $sum: { $cond: [{ $eq: ['$status', 'PARTIAL'] }, 1, 0] } },
-        paidCount: { $sum: { $cond: [{ $eq: ['$status', 'PAID'] }, 1, 0] } },
+        totalBilled: { $sum: { $cond: [{ $eq: ['$isOptional', true] }, 0, '$totalAmount'] } },
+        totalCollected: { $sum: { $cond: [{ $eq: ['$isOptional', true] }, 0, '$amountPaid'] } },
+        totalBalance: { $sum: { $cond: [{ $eq: ['$isOptional', true] }, 0, '$balance'] } },
+        optionalBilled: { $sum: { $cond: [{ $eq: ['$isOptional', true] }, '$totalAmount', 0] } },
+        optionalCollected: { $sum: { $cond: [{ $eq: ['$isOptional', true] }, '$amountPaid', 0] } },
+        optionalBalance: { $sum: { $cond: [{ $eq: ['$isOptional', true] }, '$balance', 0] } },
+        unpaidCount: {
+          $sum: {
+            $cond: [{ $and: [{ $ne: ['$isOptional', true] }, { $eq: ['$status', 'UNPAID'] }] }, 1, 0],
+          },
+        },
+        partialCount: {
+          $sum: {
+            $cond: [{ $and: [{ $ne: ['$isOptional', true] }, { $eq: ['$status', 'PARTIAL'] }] }, 1, 0],
+          },
+        },
+        paidCount: {
+          $sum: {
+            $cond: [{ $and: [{ $ne: ['$isOptional', true] }, { $eq: ['$status', 'PAID'] }] }, 1, 0],
+          },
+        },
       },
     },
   ]);
@@ -71,6 +92,9 @@ async function getFinanceSummary(
     totalBilled: 0,
     totalCollected: 0,
     totalBalance: 0,
+    optionalBilled: 0,
+    optionalCollected: 0,
+    optionalBalance: 0,
     unpaidCount: 0,
     partialCount: 0,
     paidCount: 0,
@@ -78,6 +102,9 @@ async function getFinanceSummary(
   const totalBilled = roundKes(raw.totalBilled);
   const totalCollected = roundKes(raw.totalCollected);
   const totalBalance = roundKes(raw.totalBalance);
+  const optionalBilled = roundKes(raw.optionalBilled);
+  const optionalCollected = roundKes(raw.optionalCollected);
+  const optionalBalance = roundKes(raw.optionalBalance);
   const collectionRate = totalBilled > 0 ? Math.round((totalCollected / totalBilled) * 1000) / 10 : 0;
 
   return {
@@ -85,6 +112,9 @@ async function getFinanceSummary(
     totalCollected,
     totalBalance,
     collectionRate,
+    optionalBilled,
+    optionalCollected,
+    optionalBalance,
     unpaidCount: raw.unpaidCount,
     partialCount: raw.partialCount,
     paidCount: raw.paidCount,
@@ -363,6 +393,7 @@ export const getDashboardOverview = asyncHandler(async (req: Request, res: Respo
         currentStreamId: child.currentStreamId,
         feeBalance: finance.totalBalance,
         feeBilled: finance.totalBilled,
+        optionalFeeBalance: finance.optionalBalance,
         hasActiveTerm: finance.hasActiveTerm,
         attendance: {
           present: counts.PRESENT,

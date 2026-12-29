@@ -9,8 +9,11 @@ import {
   ChevronLeft,
   ChevronRight,
   CreditCard,
+  Download,
   FileSpreadsheet,
+  FileText,
   Loader2,
+  MessageCircle,
   PlusCircle,
   Receipt,
   Search,
@@ -30,8 +33,9 @@ import {
 } from '@/components/ui/table';
 import { ConfirmDialog, ErrorAlert, SimpleSelect } from '@/components/academics/shared';
 import { useAsync } from '@/hooks/useAsync';
-import { financeApi } from '@/lib/api';
+import { financeApi, getErrorMessage, triggerBlobDownload } from '@/lib/api';
 import { formatKes } from '@/lib/format';
+import { useAuthStore } from '@/store/authStore';
 import {
   INVOICE_CATEGORIES,
   INVOICE_CATEGORY_LABELS,
@@ -45,11 +49,13 @@ import {
   type InvoiceStatus,
   type InvoiceSummary,
   type Payment,
+  type PaymentAccount,
   type Stream,
   type TermName,
 } from '@/types';
 import { ExtraFeeDialog } from './ExtraFeeDialog';
 import { GenerateInvoicesDialog } from './GenerateInvoicesDialog';
+import { LearnerStatementDialog } from './LearnerStatementDialog';
 import { ManualPaymentDialog } from './ManualPaymentDialog';
 import { PaystackPayDialog } from './PaystackPayDialog';
 import { ReceiptDialog } from './ReceiptDialog';
@@ -66,6 +72,8 @@ export function InvoicesTab({
   grades,
   streams,
   onlinePaymentsEnabled,
+  primaryAccount = null,
+  refreshToken = 0,
   onSummaryChange,
   onPaymentsChanged,
 }: {
@@ -73,16 +81,25 @@ export function InvoicesTab({
   grades: Grade[];
   streams: Stream[];
   onlinePaymentsEnabled: boolean;
+  primaryAccount?: PaymentAccount | null;
+  refreshToken?: number;
   onSummaryChange: (summary: InvoiceSummary) => void;
   onPaymentsChanged: () => void;
 }) {
+  const schoolName = useAuthStore((s) => s.school?.name ?? 'our school');
   const [searchInput, setSearchInput] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
-  const [termFilter, setTermFilter] = useState('ALL');
+  const [selectedYearId, setSelectedYearId] = useState('');
+  const [selectedTerm, setSelectedTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [gradeFilter, setGradeFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [page, setPage] = useState(1);
+
+  const activeYear = years.find((y) => y.isCurrent) ?? null;
+  const activeTerm = activeYear?.terms.find((t) => t.isCurrent)?.name ?? null;
+  const effectiveYearId = selectedYearId || (activeYear?._id ?? 'ALL');
+  const effectiveTerm = selectedTerm || (activeTerm ?? 'ALL');
 
   const [genOpen, setGenOpen] = useState(false);
   const [extraOpen, setExtraOpen] = useState(false);
@@ -90,13 +107,18 @@ export function InvoicesTab({
   const [paystackInvoice, setPaystackInvoice] = useState<Invoice | null>(null);
   const [voidTarget, setVoidTarget] = useState<Invoice | null>(null);
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
+  const [statementStudentId, setStatementStudentId] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const fetcher = useCallback(async () => {
+    void refreshToken;
     const res = await financeApi.listInvoices({
       page,
       limit: 25,
-      termName: termFilter === 'ALL' ? undefined : (termFilter as TermName),
+      academicYearId: effectiveYearId === 'ALL' ? undefined : effectiveYearId,
+      termName: effectiveTerm === 'ALL' ? undefined : (effectiveTerm as TermName),
       category: categoryFilter === 'ALL' ? undefined : (categoryFilter as InvoiceCategory),
       gradeId: gradeFilter === 'ALL' ? undefined : gradeFilter,
       status: statusFilter === 'ALL' ? undefined : (statusFilter as InvoiceStatus),
@@ -104,14 +126,19 @@ export function InvoicesTab({
     });
     onSummaryChange(res.summary);
     return res;
-  }, [page, termFilter, categoryFilter, gradeFilter, statusFilter, appliedSearch, onSummaryChange]);
+  }, [page, effectiveYearId, effectiveTerm, categoryFilter, gradeFilter, statusFilter, appliedSearch, refreshToken, onSummaryChange]);
 
   const { data, loading, error, reload } = useAsync(fetcher);
 
   const invoices = data?.invoices ?? [];
   const pagination = data?.pagination ?? { page: 1, limit: 25, total: 0, totalPages: 1 };
   const hasFilters = Boolean(
-    appliedSearch || termFilter !== 'ALL' || categoryFilter !== 'ALL' || gradeFilter !== 'ALL' || statusFilter !== 'ALL',
+    appliedSearch ||
+      effectiveYearId !== (activeYear?._id ?? 'ALL') ||
+      effectiveTerm !== (activeTerm ?? 'ALL') ||
+      categoryFilter !== 'ALL' ||
+      gradeFilter !== 'ALL' ||
+      statusFilter !== 'ALL',
   );
 
   function handleSearchSubmit(e: React.FormEvent) {
@@ -123,11 +150,47 @@ export function InvoicesTab({
   function clearFilters() {
     setSearchInput('');
     setAppliedSearch('');
-    setTermFilter('ALL');
+    setSelectedYearId('');
+    setSelectedTerm('');
     setCategoryFilter('ALL');
     setGradeFilter('ALL');
     setStatusFilter('ALL');
     setPage(1);
+  }
+
+  async function handleExportArrears() {
+    setExportError(null);
+    setExporting(true);
+    try {
+      const { blob, filename } = await financeApi.downloadArrearsCsv({
+        academicYearId: effectiveYearId === 'ALL' ? undefined : effectiveYearId,
+        termName: effectiveTerm === 'ALL' ? undefined : (effectiveTerm as TermName),
+        gradeId: gradeFilter === 'ALL' ? undefined : gradeFilter,
+      });
+      triggerBlobDownload(blob, filename);
+    } catch (err) {
+      setExportError(getErrorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function buildReminderUrl(inv: Invoice): string | null {
+    const g = inv.studentId?.primaryGuardian;
+    const rawPhone = g?.phone?.trim();
+    if (!rawPhone) return null;
+    const digits = rawPhone.replace(/\D/g, '');
+    if (digits.length < 10) return null;
+
+    const learnerName = inv.studentId
+      ? [inv.studentId.firstName, inv.studentId.lastName].filter(Boolean).join(' ')
+      : 'your child';
+    const feeLabel = inv.category === 'EXTRA_FEE' && inv.title ? inv.title : `${inv.termName} Fees`;
+    const payDetail = primaryAccount
+      ? ` Payment details: ${primaryAccount.label} (${primaryAccount.bankOrProvider}: ${primaryAccount.accountNumber}${primaryAccount.accountName ? `, ${primaryAccount.accountName}` : ''}).`
+      : '';
+    const msg = `Dear ${g?.firstName ?? 'Parent/Guardian'}, this is a friendly reminder from ${schoolName} regarding ${learnerName} (${inv.studentId?.admissionNumber ?? ''}). Outstanding balance for ${feeLabel}: ${formatKes(inv.balance)}.${payDetail} Thank you.`;
+    return `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
   }
 
   return (
@@ -138,6 +201,15 @@ export function InvoicesTab({
           {hasFilters ? ' matching filters' : ' across the school'}.
         </p>
         <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            className="h-10 font-medium"
+            disabled={exporting}
+            onClick={() => void handleExportArrears()}
+          >
+            {exporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+            Export Arrears CSV
+          </Button>
           <Button
             variant="outline"
             className="h-10 border-emerald-200 bg-emerald-50/70 font-semibold text-emerald-800 hover:bg-emerald-100"
@@ -181,8 +253,37 @@ export function InvoicesTab({
             </Button>
           </form>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:items-center">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
             <div className="lg:w-36">
+              <SimpleSelect
+                value={effectiveYearId}
+                onValueChange={(v) => {
+                  setSelectedYearId(v);
+                  setPage(1);
+                }}
+                options={[
+                  { value: 'ALL', label: 'All years' },
+                  ...years.map((y) => ({
+                    value: y._id,
+                    label: y.isCurrent ? `${y.name} (Active)` : y.name,
+                  })),
+                ]}
+              />
+            </div>
+            <div className="lg:w-32">
+              <SimpleSelect
+                value={effectiveTerm}
+                onValueChange={(v) => {
+                  setSelectedTerm(v);
+                  setPage(1);
+                }}
+                options={[
+                  { value: 'ALL', label: 'All terms' },
+                  ...TERM_NAMES.map((t) => ({ value: t, label: t })),
+                ]}
+              />
+            </div>
+            <div className="lg:w-32">
               <SimpleSelect
                 value={categoryFilter}
                 onValueChange={(v) => {
@@ -192,19 +293,6 @@ export function InvoicesTab({
                 options={[
                   { value: 'ALL', label: 'All fees' },
                   ...INVOICE_CATEGORIES.map((c) => ({ value: c, label: INVOICE_CATEGORY_LABELS[c] })),
-                ]}
-              />
-            </div>
-            <div className="lg:w-32">
-              <SimpleSelect
-                value={termFilter}
-                onValueChange={(v) => {
-                  setTermFilter(v);
-                  setPage(1);
-                }}
-                options={[
-                  { value: 'ALL', label: 'All terms' },
-                  ...TERM_NAMES.map((t) => ({ value: t, label: t })),
                 ]}
               />
             </div>
@@ -244,7 +332,7 @@ export function InvoicesTab({
         </div>
       </Card>
 
-      <ErrorAlert message={error} />
+      <ErrorAlert message={error ?? exportError} />
 
       <Card className="overflow-hidden bg-white p-0">
         {loading && !data ? (
@@ -360,6 +448,34 @@ export function InvoicesTab({
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="inline-flex items-center gap-1">
+                        {s && (
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="View full fee statement"
+                            title="Full Fee Statement"
+                            className="text-slate-500 hover:text-slate-900"
+                            onClick={() => setStatementStudentId(s._id)}
+                          >
+                            <FileText className="size-4" />
+                          </Button>
+                        )}
+                        {canPay && (() => {
+                          const waUrl = buildReminderUrl(inv);
+                          return waUrl ? (
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              nativeButton={false}
+                              aria-label="Send WhatsApp fee reminder"
+                              title="Send WhatsApp Balance Reminder"
+                              className="text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700"
+                              render={<a href={waUrl} target="_blank" rel="noopener noreferrer" />}
+                            >
+                              <MessageCircle className="size-4" />
+                            </Button>
+                          ) : null;
+                        })()}
                         {canPay && (
                           <>
                             <Button
@@ -476,6 +592,12 @@ export function InvoicesTab({
         open={!!receiptPayment}
         onOpenChange={(open) => !open && setReceiptPayment(null)}
         payment={receiptPayment}
+      />
+
+      <LearnerStatementDialog
+        open={!!statementStudentId}
+        onOpenChange={(open) => !open && setStatementStudentId(null)}
+        studentId={statementStudentId}
       />
 
       <ConfirmDialog

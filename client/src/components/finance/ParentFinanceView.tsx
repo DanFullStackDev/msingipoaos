@@ -10,6 +10,7 @@ import {
   Clock,
   Copy,
   CreditCard,
+  FileText,
   Loader2,
   Mail,
   MessageCircle,
@@ -32,7 +33,7 @@ import {
 } from '@/components/ui/table';
 import { ErrorAlert } from '@/components/academics/shared';
 import { useAsync } from '@/hooks/useAsync';
-import { dashboardApi, financeApi } from '@/lib/api';
+import { financeApi } from '@/lib/api';
 import { formatDate, formatDateTime, formatKes } from '@/lib/format';
 import {
   INVOICE_STATUS_LABELS,
@@ -45,6 +46,7 @@ import {
   type Payment,
   type PaymentStatus,
 } from '@/types';
+import { LearnerStatementDialog } from './LearnerStatementDialog';
 import { PaystackPayDialog } from './PaystackPayDialog';
 import { ReceiptDialog } from './ReceiptDialog';
 
@@ -60,6 +62,7 @@ const PAYMENT_BADGE: Record<PaymentStatus, string> = {
   PENDING: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200',
   NEEDS_REVIEW: 'bg-orange-50 text-orange-800 ring-1 ring-orange-300',
   FAILED: 'bg-red-50 text-red-700 ring-1 ring-red-200',
+  REVERSED: 'bg-slate-100 text-slate-600 ring-1 ring-slate-300',
 };
 
 const DEFAULT_SETTINGS: FinanceSettings = {
@@ -72,29 +75,8 @@ const DEFAULT_SETTINGS: FinanceSettings = {
   },
 };
 
-interface LinkedChildOption {
-  _id: string;
-  fullName: string;
-  firstName: string;
-  admissionNumber: string;
-  gradeLabel: string;
-}
-
 export function ParentFinanceView() {
-  const fetcher = useCallback(async () => {
-    const [invRes, payRes, settings, overview] = await Promise.all([
-      financeApi.listInvoices({ limit: 100 }),
-      financeApi.listPayments({ limit: 100 }),
-      financeApi.getSettings(),
-      dashboardApi.overview().catch(() => null),
-    ]);
-    return {
-      invoices: invRes.invoices,
-      payments: payRes.payments,
-      settings,
-      overview,
-    };
-  }, []);
+  const fetcher = useCallback(() => financeApi.getParentPortal(), []);
 
   const { data, loading, error } = useAsync(fetcher);
   const [selectedChildId, setSelectedChildId] = useState<string>('');
@@ -102,6 +84,7 @@ export function ParentFinanceView() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [payInvoice, setPayInvoice] = useState<Invoice | null>(null);
   const [receipt, setReceipt] = useState<Payment | null>(null);
+  const [statementStudentId, setStatementStudentId] = useState<string | null>(null);
 
   const settings = data?.settings ?? DEFAULT_SETTINGS;
   const onlinePaymentsEnabled = Boolean(settings.onlinePaymentsEnabled);
@@ -111,48 +94,17 @@ export function ParentFinanceView() {
   );
   const contact = settings.confirmationContact ?? DEFAULT_SETTINGS.confirmationContact;
 
-  // Build unique linked children list from dashboard overview + invoices + payments
-  const children = useMemo<LinkedChildOption[]>(() => {
-    const map = new Map<string, LinkedChildOption>();
-    const overview = data?.overview;
-    if (overview && overview.role === 'PARENT') {
-      for (const c of overview.children) {
-        const gradeLabel = [c.currentGradeId?.name, c.currentStreamId?.name].filter(Boolean).join(' ');
-        map.set(c._id, {
-          _id: c._id,
-          fullName: [c.firstName, c.middleName, c.lastName].filter(Boolean).join(' '),
-          firstName: c.firstName,
-          admissionNumber: c.admissionNumber,
-          gradeLabel,
-        });
-      }
-    }
-    for (const inv of data?.invoices ?? []) {
-      const s = inv.studentId;
-      if (s && !map.has(s._id)) {
-        map.set(s._id, {
-          _id: s._id,
-          fullName: [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' '),
-          firstName: s.firstName,
-          admissionNumber: s.admissionNumber,
-          gradeLabel: [s.currentGradeId?.name, s.currentStreamId?.name].filter(Boolean).join(' '),
-        });
-      }
-    }
-    for (const p of data?.payments ?? []) {
-      const s = p.studentId;
-      if (s && !map.has(s._id)) {
-        map.set(s._id, {
-          _id: s._id,
-          fullName: [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' '),
-          firstName: s.firstName,
-          admissionNumber: s.admissionNumber,
-          gradeLabel: '',
-        });
-      }
-    }
-    return [...map.values()];
-  }, [data]);
+  const children = useMemo(
+    () =>
+      (data?.children ?? []).map((c) => ({
+        _id: c._id,
+        fullName: [c.firstName, c.middleName, c.lastName].filter(Boolean).join(' '),
+        firstName: c.firstName,
+        admissionNumber: c.admissionNumber,
+        gradeLabel: [c.currentGradeId?.name, c.currentStreamId?.name].filter(Boolean).join(' '),
+      })),
+    [data?.children],
+  );
 
   const effectiveChildId = useMemo(() => {
     if (selectedChildId && (selectedChildId === 'ALL' || children.some((c) => c._id === selectedChildId))) {
@@ -356,22 +308,34 @@ export function ParentFinanceView() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <div>
-        <h2 className="text-2xl font-semibold tracking-tight text-slate-900">
-          Fee Statements &amp; Payment Guide
-        </h2>
-        <p className="mt-1 text-sm text-slate-500">
-          {onlinePaymentsEnabled
-            ? 'Track term fees, extra fees, receipts, school payment accounts, and online checkout.'
-            : 'Track your children’s live fee balances, receipts, school payment accounts, and how to confirm payments with the Bursar.'}
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h2 className="text-2xl font-semibold tracking-tight text-slate-900">
+            Fee Statements &amp; Payment Guide
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            {onlinePaymentsEnabled
+              ? 'Track term fees, extra fees, receipts, school payment accounts, and online checkout.'
+              : 'Track your children’s live fee balances, receipts, school payment accounts, and how to confirm payments with the Bursar.'}
+          </p>
+        </div>
+
+        {activeChild && (
+          <Button
+            variant="outline"
+            className="h-10 self-start bg-white font-medium sm:self-auto"
+            onClick={() => setStatementStudentId(activeChild._id)}
+          >
+            <FileText className="size-4 text-primary" /> View / Print Full Statement
+          </Button>
+        )}
       </div>
 
       <ErrorAlert message={error} />
 
       {/* Sibling / Child Selector */}
       {children.length > 1 && (
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setSelectedChildId('ALL')}
@@ -397,6 +361,24 @@ export function ParentFinanceView() {
               {c.firstName}
               {c.gradeLabel ? ` · ${c.gradeLabel}` : ''}
             </button>
+          ))}
+        </div>
+      )}
+
+      {/* Quick Statement pills when viewing All Children */}
+      {!activeChild && children.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+          <span className="font-medium">Full printable statements:</span>
+          {children.map((c) => (
+            <Button
+              key={c._id}
+              variant="outline"
+              size="sm"
+              className="h-8 gap-1.5 bg-white text-xs"
+              onClick={() => setStatementStudentId(c._id)}
+            >
+              <FileText className="size-3.5 text-primary" /> {c.firstName}
+            </Button>
           ))}
         </div>
       )}
@@ -451,7 +433,12 @@ export function ParentFinanceView() {
               <span className="flex items-center gap-2 text-sm font-semibold">
                 <Building2 className="size-4 text-emerald-400" /> How &amp; Where to Pay
               </span>
-              <span className="lg:hidden">
+              <span className="flex items-center gap-2 lg:hidden">
+                <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                  {activeAccounts.length > 0
+                    ? `${activeAccounts.length} account${activeAccounts.length === 1 ? '' : 's'} · Tap to ${accountsExpandedMobile ? 'hide' : 'view'}`
+                    : 'View info'}
+                </span>
                 {accountsExpandedMobile ? (
                   <ChevronUp className="size-4 text-slate-300" />
                 ) : (
@@ -643,68 +630,119 @@ export function ParentFinanceView() {
           <ReceiptText className="size-4 text-primary" /> Payment History &amp; Receipts
         </h3>
 
-        <Card className="overflow-hidden bg-white p-0">
-          {visiblePayments.length === 0 ? (
-            <p className="py-10 text-center text-sm text-slate-500">
-              No payments recorded yet. Once the Bursar confirms your payment, your official receipt will appear here.
-            </p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Receipt</TableHead>
-                  <TableHead>Date</TableHead>
-                  <TableHead>Learner &amp; Fee</TableHead>
-                  <TableHead>Method</TableHead>
-                  <TableHead>Reference</TableHead>
-                  <TableHead className="text-right">Amount</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Receipt</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {visiblePayments.map((p) => (
-                  <TableRow key={p._id}>
-                    <TableCell className="font-mono text-xs">{p.receiptNumber}</TableCell>
-                    <TableCell className="text-xs text-slate-600">
-                      {formatDateTime(p.paidAt ?? p.createdAt)}
-                    </TableCell>
-                    <TableCell>
-                      <div className="font-medium text-slate-900">
+        {visiblePayments.length === 0 ? (
+          <Card className="bg-white py-10 text-center text-sm text-slate-500">
+            No payments recorded yet. Once the Bursar confirms your payment, your official receipt will appear here.
+          </Card>
+        ) : (
+          <>
+            {/* Mobile stacked cards (< sm) */}
+            <div className="space-y-3 sm:hidden">
+              {visiblePayments.map((p) => (
+                <Card key={p._id} className="space-y-2.5 bg-white p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-xs font-semibold text-slate-800">{p.receiptNumber}</p>
+                      <p className="text-xs text-slate-500">{formatDateTime(p.paidAt ?? p.createdAt)}</p>
+                    </div>
+                    <Badge className={PAYMENT_BADGE[p.status]}>{PAYMENT_STATUS_LABELS[p.status]}</Badge>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-sm">
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-slate-900">
                         {p.studentId ? `${p.studentId.firstName} ${p.studentId.lastName}` : '—'}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
+                      </p>
+                      <p className="truncate text-xs text-slate-500">
                         {p.invoiceId?.title ?? p.invoiceId?.invoiceNumber ?? ''}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="secondary">{PAYMENT_METHOD_LABELS[p.method]}</Badge>
-                    </TableCell>
-                    <TableCell className="max-w-36 truncate font-mono text-xs text-slate-600">
-                      {p.reference}
-                    </TableCell>
-                    <TableCell className="text-right font-semibold text-slate-900">
+                      </p>
+                    </div>
+                    <p
+                      className={`shrink-0 font-bold ${
+                        p.status === 'REVERSED' ? 'text-slate-400 line-through' : 'text-slate-900'
+                      }`}
+                    >
                       {formatKes(p.amount)}
-                    </TableCell>
-                    <TableCell>
-                      <Badge className={PAYMENT_BADGE[p.status]}>{PAYMENT_STATUS_LABELS[p.status]}</Badge>
-                      {p.reviewReason && (
-                        <p className="mt-1 max-w-48 text-[11px] leading-snug text-orange-700">
-                          {p.reviewReason}
-                        </p>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button variant="outline" size="sm" className="h-8 gap-1" onClick={() => setReceipt(p)}>
-                        <Printer className="size-3.5" /> View
-                      </Button>
-                    </TableCell>
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                    <div className="flex items-center gap-2 text-xs text-slate-600">
+                      <Badge variant="secondary">{PAYMENT_METHOD_LABELS[p.method]}</Badge>
+                      <span className="font-mono">{p.reference}</span>
+                    </div>
+                    <Button variant="outline" size="sm" className="h-8 gap-1" onClick={() => setReceipt(p)}>
+                      <Printer className="size-3.5" /> View Receipt
+                    </Button>
+                  </div>
+                  {p.reviewReason && (
+                    <p className="text-[11px] leading-snug text-orange-700">{p.reviewReason}</p>
+                  )}
+                </Card>
+              ))}
+            </div>
+
+            {/* Desktop table (>= sm) */}
+            <Card className="hidden overflow-hidden bg-white p-0 sm:block">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Receipt</TableHead>
+                    <TableHead>Date</TableHead>
+                    <TableHead>Learner &amp; Fee</TableHead>
+                    <TableHead>Method</TableHead>
+                    <TableHead>Reference</TableHead>
+                    <TableHead className="text-right">Amount</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">Receipt</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </Card>
+                </TableHeader>
+                <TableBody>
+                  {visiblePayments.map((p) => (
+                    <TableRow key={p._id}>
+                      <TableCell className="font-mono text-xs">{p.receiptNumber}</TableCell>
+                      <TableCell className="text-xs text-slate-600">
+                        {formatDateTime(p.paidAt ?? p.createdAt)}
+                      </TableCell>
+                      <TableCell>
+                        <div className="font-medium text-slate-900">
+                          {p.studentId ? `${p.studentId.firstName} ${p.studentId.lastName}` : '—'}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {p.invoiceId?.title ?? p.invoiceId?.invoiceNumber ?? ''}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="secondary">{PAYMENT_METHOD_LABELS[p.method]}</Badge>
+                      </TableCell>
+                      <TableCell className="max-w-36 truncate font-mono text-xs text-slate-600">
+                        {p.reference}
+                      </TableCell>
+                      <TableCell
+                        className={`text-right font-semibold ${
+                          p.status === 'REVERSED' ? 'text-slate-400 line-through' : 'text-slate-900'
+                        }`}
+                      >
+                        {formatKes(p.amount)}
+                      </TableCell>
+                      <TableCell>
+                        <Badge className={PAYMENT_BADGE[p.status]}>{PAYMENT_STATUS_LABELS[p.status]}</Badge>
+                        {p.reviewReason && (
+                          <p className="mt-1 max-w-48 text-[11px] leading-snug text-orange-700">
+                            {p.reviewReason}
+                          </p>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button variant="outline" size="sm" className="h-8 gap-1" onClick={() => setReceipt(p)}>
+                          <Printer className="size-3.5" /> View
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </Card>
+          </>
+        )}
       </div>
 
       {onlinePaymentsEnabled && (
@@ -719,6 +757,12 @@ export function ParentFinanceView() {
         open={!!receipt}
         onOpenChange={(open) => !open && setReceipt(null)}
         payment={receipt}
+      />
+
+      <LearnerStatementDialog
+        open={!!statementStudentId}
+        onOpenChange={(open) => !open && setStatementStudentId(null)}
+        studentId={statementStudentId}
       />
     </div>
   );

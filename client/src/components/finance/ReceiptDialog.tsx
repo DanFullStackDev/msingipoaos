@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertTriangle, CheckCircle2, GraduationCap, Printer } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, GraduationCap, Printer, RotateCcw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -17,6 +17,7 @@ const STATUS_BADGE: Record<PaymentStatus, string> = {
   PENDING: 'bg-amber-50 text-amber-700 ring-1 ring-amber-200',
   NEEDS_REVIEW: 'bg-orange-50 text-orange-800 ring-1 ring-orange-300',
   FAILED: 'bg-red-50 text-red-700 ring-1 ring-red-200',
+  REVERSED: 'bg-slate-100 text-slate-600 ring-1 ring-slate-300',
 };
 
 export function ReceiptDialog({
@@ -86,9 +87,23 @@ export function ReceiptDialog({
             <Badge className={STATUS_BADGE[payment.status]}>
               {payment.status === 'SUCCESS' && <CheckCircle2 className="size-3.5" />}
               {payment.status === 'NEEDS_REVIEW' && <AlertTriangle className="size-3.5" />}
+              {payment.status === 'REVERSED' && <RotateCcw className="size-3.5" />}
               {PAYMENT_STATUS_LABELS[payment.status]}
             </Badge>
           </div>
+
+          {payment.status === 'REVERSED' && (
+            <div className="flex items-start gap-2 rounded-md border border-slate-300 bg-slate-100 p-3 text-xs text-slate-800">
+              <RotateCcw className="mt-0.5 size-4 shrink-0 text-slate-600" />
+              <div className="space-y-0.5">
+                <p className="font-semibold">Payment Reversed</p>
+                {payment.reversalReason && <p>{payment.reversalReason}</p>}
+                {payment.reversedAt && (
+                  <p className="text-[11px] text-slate-500">Reversed on {formatDateTime(payment.reversedAt)}</p>
+                )}
+              </div>
+            </div>
+          )}
 
           {payment.reviewReason && (
             <div className="flex items-start gap-2 rounded-md border border-orange-200 bg-orange-50 p-3 text-xs text-orange-900">

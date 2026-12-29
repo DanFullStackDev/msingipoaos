@@ -253,7 +253,14 @@ function AdminOverview({
                 {formatKes(finance.totalCollected)}
               </p>
               {finance.hasActiveTerm ? (
-                <p className="text-xs text-red-600">Arrears: {formatKes(finance.totalBalance)}</p>
+                <>
+                  <p className="text-xs text-red-600">Arrears: {formatKes(finance.totalBalance)}</p>
+                  {(finance.optionalBilled ?? 0) > 0 && (
+                    <p className="text-[11px] text-amber-700">
+                      + {formatKes(finance.optionalBalance ?? 0)} optional
+                    </p>
+                  )}
+                </>
               ) : (
                 <p className="text-xs text-amber-700">No active term set</p>
               )}
@@ -355,6 +362,11 @@ function BursarOverview({ data }: { data: Extract<DashboardOverview, { role: 'BU
           <CardContent className="pt-5">
             <p className="text-xs font-medium text-slate-500 uppercase">Outstanding Arrears</p>
             <p className="mt-1 text-2xl font-bold text-red-600">{formatKes(finance.totalBalance)}</p>
+            {(finance.optionalBilled ?? 0) > 0 && (
+              <p className="text-[11px] text-amber-700">
+                Excludes {formatKes(finance.optionalBalance ?? 0)} optional
+              </p>
+            )}
           </CardContent>
         </Card>
         <Card className="bg-white">
@@ -539,6 +551,11 @@ function ParentOverview({ data }: { data: Extract<DashboardOverview, { role: 'PA
                     <p className={`font-bold ${child.feeBalance > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                       {formatKes(child.feeBalance)}
                     </p>
+                    {(child.optionalFeeBalance ?? 0) > 0 && (
+                      <p className="text-[11px] text-amber-700">
+                        + {formatKes(child.optionalFeeBalance ?? 0)} optional
+                      </p>
+                    )}
                     {child.hasActiveTerm === false && (
                       <p className="text-[11px] text-amber-700">No active term set</p>
                     )}

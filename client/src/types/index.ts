@@ -548,13 +548,14 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   CHEQUE: 'Cheque',
 };
 
-export type PaymentStatus = 'PENDING' | 'SUCCESS' | 'NEEDS_REVIEW' | 'FAILED';
-export const PAYMENT_STATUSES: PaymentStatus[] = ['PENDING', 'SUCCESS', 'NEEDS_REVIEW', 'FAILED'];
+export type PaymentStatus = 'PENDING' | 'SUCCESS' | 'NEEDS_REVIEW' | 'FAILED' | 'REVERSED';
+export const PAYMENT_STATUSES: PaymentStatus[] = ['PENDING', 'SUCCESS', 'NEEDS_REVIEW', 'FAILED', 'REVERSED'];
 export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
   PENDING: 'Pending',
   SUCCESS: 'Success',
   NEEDS_REVIEW: 'Needs Review',
   FAILED: 'Failed',
+  REVERSED: 'Reversed',
 };
 
 export interface FeeItem {
@@ -593,6 +594,7 @@ export interface Invoice {
     boardingStatus?: BoardingStatus;
     currentGradeId?: { _id: string; name: string; level?: CurriculumLevel } | null;
     currentStreamId?: { _id: string; name: string } | null;
+    primaryGuardian?: { firstName: string; lastName: string; phone?: string } | null;
   } | null;
   academicYearId: { _id: string; name: string } | null;
   termName: TermName;
@@ -615,6 +617,9 @@ export interface InvoiceSummary {
   totalCollected: number;
   totalBalance: number;
   collectionRate: number;
+  optionalBilled?: number;
+  optionalCollected?: number;
+  optionalBalance?: number;
 }
 
 export interface PaginatedInvoices {
@@ -659,6 +664,12 @@ export interface Payment {
   notes?: string;
   reviewReason?: string;
   excessAmount?: number;
+  reversedAt?: string;
+  reversedBy?: { _id: string; firstName: string; lastName: string; role: Role } | null;
+  reversalReason?: string;
+  resolvedAt?: string;
+  resolvedBy?: { _id: string; firstName: string; lastName: string; role: Role } | null;
+  resolutionNote?: string;
   paystackData?: Record<string, unknown>;
   createdAt: string;
 }
@@ -693,8 +704,85 @@ export interface GenerateInvoicesPayload {
   termName: TermName;
   level?: CurriculumLevel;
   gradeId?: string;
+  studentId?: string;
   includeOptionalItems?: boolean;
   dueDate?: string;
+}
+
+export interface CloneFeeStructuresPayload {
+  sourceAcademicYearId: string;
+  sourceTermName: TermName;
+  targetAcademicYearId: string;
+  targetTermName: TermName;
+}
+
+export interface CloneFeeStructuresResult {
+  created: number;
+  skipped: number;
+}
+
+export interface LearnerStatementEntry {
+  id: string;
+  date: string;
+  type: 'DEBIT' | 'CREDIT';
+  reference: string;
+  description: string;
+  termLabel: string;
+  category: 'TERM_FEE' | 'EXTRA_FEE' | 'PAYMENT';
+  isOptional: boolean;
+  debit: number;
+  credit: number;
+  method?: PaymentMethod;
+  runningBalance: number;
+}
+
+export interface LearnerStatementResponse {
+  school: {
+    _id: string;
+    name: string;
+    code: string;
+    address?: string;
+    phone?: string;
+    email?: string;
+  } | null;
+  student: {
+    _id: string;
+    firstName: string;
+    middleName?: string;
+    lastName: string;
+    admissionNumber: string;
+    upi?: string;
+    boardingStatus?: BoardingStatus;
+    currentGradeId?: { _id: string; name: string; level?: CurriculumLevel } | null;
+    currentStreamId?: { _id: string; name: string } | null;
+  } | null;
+  entries: LearnerStatementEntry[];
+  summary: {
+    totalBilled: number;
+    totalPaid: number;
+    netBalance: number;
+    optionalBilled: number;
+    optionalPaid: number;
+    optionalBalance: number;
+  };
+  generatedAt: string;
+}
+
+export interface ParentPortalChild {
+  _id: string;
+  firstName: string;
+  middleName?: string;
+  lastName: string;
+  admissionNumber: string;
+  currentGradeId?: { _id: string; name: string; level?: CurriculumLevel } | null;
+  currentStreamId?: { _id: string; name: string } | null;
+}
+
+export interface ParentPortalResponse {
+  children: ParentPortalChild[];
+  invoices: Invoice[];
+  payments: Payment[];
+  settings: FinanceSettings;
 }
 
 export interface GenerateInvoicesResult {
@@ -762,6 +850,7 @@ export interface CreateExtraFeePayload {
   amount: number;
   dueDate?: string;
   isOptional: boolean;
+  allowDuplicate?: boolean;
   academicYearId?: string;
   termName: TermName;
   targetType: ExtraFeeTargetType;
@@ -773,6 +862,7 @@ export interface CreateExtraFeePayload {
 
 export interface CreateExtraFeeResult {
   created: number;
+  skipped?: number;
   title: string;
   totalExpected: number;
 }
@@ -1214,6 +1304,9 @@ interface OverviewFinance {
   totalCollected: number;
   totalBalance: number;
   collectionRate: number;
+  optionalBilled?: number;
+  optionalCollected?: number;
+  optionalBalance?: number;
   unpaidCount: number;
   partialCount: number;
   paidCount: number;
@@ -1303,6 +1396,7 @@ export type DashboardOverview =
         currentStreamId: { _id: string; name: string } | null;
         feeBalance: number;
         feeBilled: number;
+        optionalFeeBalance?: number;
         hasActiveTerm?: boolean;
         attendance: {
           present: number;

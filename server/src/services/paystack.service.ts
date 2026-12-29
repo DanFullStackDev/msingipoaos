@@ -68,14 +68,24 @@ export async function initializeTransaction(
     body.subaccount = input.subaccountCode;
   }
 
-  const res = await fetch(`${PAYSTACK_BASE}/transaction/initialize`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${secretKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${PAYSTACK_BASE}/transaction/initialize`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (err) {
+    const name = (err as { name?: string })?.name;
+    if (name === 'TimeoutError' || name === 'AbortError') {
+      throw new AppError(504, 'Paystack gateway timed out. Please try again.');
+    }
+    throw err;
+  }
 
   const payload = (await res.json().catch(() => null)) as {
     status?: boolean;
@@ -99,12 +109,22 @@ export async function initializeTransaction(
  */
 export async function verifyTransaction(reference: string): Promise<PaystackVerifiedTransaction> {
   const secretKey = requireSecretKey();
-  const res = await fetch(`${PAYSTACK_BASE}/transaction/verify/${encodeURIComponent(reference)}`, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${secretKey}`,
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${PAYSTACK_BASE}/transaction/verify/${encodeURIComponent(reference)}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (err) {
+    const name = (err as { name?: string })?.name;
+    if (name === 'TimeoutError' || name === 'AbortError') {
+      throw new AppError(504, 'Paystack gateway timed out. Please try again.');
+    }
+    throw err;
+  }
 
   const payload = (await res.json().catch(() => null)) as {
     status?: boolean;

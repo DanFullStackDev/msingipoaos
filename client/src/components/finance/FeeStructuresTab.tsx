@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useState } from 'react';
-import { Loader2, Pencil, Plus, ReceiptText, Trash2 } from 'lucide-react';
+import { CheckCircle2, Copy, Loader2, Pencil, Plus, ReceiptText, Trash2, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -20,6 +20,7 @@ import {
   type Grade,
   type TermName,
 } from '@/types';
+import { CloneFeeStructuresDialog } from './CloneFeeStructuresDialog';
 import { FeeStructureDialog } from './FeeStructureDialog';
 
 export function FeeStructuresTab({
@@ -29,16 +30,23 @@ export function FeeStructuresTab({
   years: AcademicYear[];
   grades: Grade[];
 }) {
-  const [termFilter, setTermFilter] = useState('ALL');
+  const [selectedYearId, setSelectedYearId] = useState('');
+  const [selectedTerm, setSelectedTerm] = useState('');
   const [levelFilter, setLevelFilter] = useState('ALL');
+
+  const activeYear = years.find((y) => y.isCurrent) ?? null;
+  const activeTerm = activeYear?.terms.find((t) => t.isCurrent)?.name ?? null;
+  const effectiveYearId = selectedYearId || (activeYear?._id ?? 'ALL');
+  const effectiveTerm = selectedTerm || (activeTerm ?? 'ALL');
 
   const fetcher = useCallback(
     () =>
       financeApi.listFeeStructures({
-        termName: termFilter === 'ALL' ? undefined : (termFilter as TermName),
+        academicYearId: effectiveYearId === 'ALL' ? undefined : effectiveYearId,
+        termName: effectiveTerm === 'ALL' ? undefined : (effectiveTerm as TermName),
         level: levelFilter === 'ALL' ? undefined : (levelFilter as CurriculumLevel),
       }),
-    [termFilter, levelFilter],
+    [effectiveYearId, effectiveTerm, levelFilter],
   );
   const { data: feeStructures, loading, error, reload } = useAsync(fetcher);
 
@@ -47,6 +55,8 @@ export function FeeStructuresTab({
     feeStructure: null,
   });
   const [toDelete, setToDelete] = useState<FeeStructure | null>(null);
+  const [cloneOpen, setCloneOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const list = feeStructures ?? [];
 
@@ -56,15 +66,28 @@ export function FeeStructuresTab({
         <div className="flex flex-wrap items-center gap-2">
           <div className="w-40">
             <SimpleSelect
-              value={termFilter}
-              onValueChange={setTermFilter}
+              value={effectiveYearId}
+              onValueChange={setSelectedYearId}
+              options={[
+                { value: 'ALL', label: 'All years' },
+                ...years.map((y) => ({
+                  value: y._id,
+                  label: y.isCurrent ? `${y.name} (Active)` : y.name,
+                })),
+              ]}
+            />
+          </div>
+          <div className="w-36">
+            <SimpleSelect
+              value={effectiveTerm}
+              onValueChange={setSelectedTerm}
               options={[
                 { value: 'ALL', label: 'All terms' },
                 ...TERM_NAMES.map((t) => ({ value: t, label: t })),
               ]}
             />
           </div>
-          <div className="w-48">
+          <div className="w-44">
             <SimpleSelect
               value={levelFilter}
               onValueChange={setLevelFilter}
@@ -76,13 +99,35 @@ export function FeeStructuresTab({
           </div>
         </div>
 
-        <Button
-          className="h-10 self-start font-semibold sm:self-auto"
-          onClick={() => setDialog({ open: true, feeStructure: null })}
-        >
-          <Plus className="size-4" /> New Fee Structure
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            className="h-10 font-medium"
+            onClick={() => setCloneOpen(true)}
+            disabled={years.length === 0}
+          >
+            <Copy className="size-4" /> Clone from Previous Term
+          </Button>
+          <Button
+            className="h-10 font-semibold"
+            onClick={() => setDialog({ open: true, feeStructure: null })}
+          >
+            <Plus className="size-4" /> New Fee Structure
+          </Button>
+        </div>
       </div>
+
+      {notice && (
+        <div className="flex items-start justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
+            <span>{notice}</span>
+          </div>
+          <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)}>
+            <X className="size-4 text-emerald-700" />
+          </button>
+        </div>
+      )}
 
       <ErrorAlert message={error} />
 
@@ -185,6 +230,16 @@ export function FeeStructuresTab({
         grades={grades}
         onOpenChange={(open) => setDialog((d) => ({ ...d, open }))}
         onSaved={reload}
+      />
+
+      <CloneFeeStructuresDialog
+        open={cloneOpen}
+        onOpenChange={setCloneOpen}
+        years={years}
+        onCloned={(msg) => {
+          setNotice(msg);
+          reload();
+        }}
       />
 
       <ConfirmDialog

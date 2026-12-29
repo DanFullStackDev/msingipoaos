@@ -86,6 +86,7 @@ function ExtraFeeForm({
   const [amount, setAmount] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [isOptional, setIsOptional] = useState(false);
+  const [allowDuplicate, setAllowDuplicate] = useState(false);
   const [academicYearId, setAcademicYearId] = useState(activeYear?._id ?? '');
   const [termName, setTermName] = useState<string>(activeTerm);
   const [targetType, setTargetType] = useState<ExtraFeeTargetType>('SCHOOL');
@@ -159,6 +160,7 @@ function ExtraFeeForm({
         amount: num,
         dueDate: dueDate || undefined,
         isOptional,
+        allowDuplicate,
         academicYearId: academicYearId || undefined,
         termName: termName as TermName,
         targetType,
@@ -274,6 +276,21 @@ function ExtraFeeForm({
             <span className="font-medium text-slate-900">Mark as Optional Fee</span>
             <span className="block text-xs text-slate-500">
               Parents will see this separated from mandatory fee arrears (useful for optional trips, clubs, or lunch).
+            </span>
+          </span>
+        </label>
+
+        <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 bg-white p-3 text-sm">
+          <input
+            type="checkbox"
+            checked={allowDuplicate}
+            onChange={(e) => setAllowDuplicate(e.target.checked)}
+            className="mt-0.5 size-4 rounded border-slate-300 accent-emerald-600"
+          />
+          <span>
+            <span className="font-medium text-slate-900">Allow duplicate billing for same title</span>
+            <span className="block text-xs text-slate-500">
+              Leave unchecked to automatically skip learners who already have an active invoice with this exact title this term.
             </span>
           </span>
         </label>

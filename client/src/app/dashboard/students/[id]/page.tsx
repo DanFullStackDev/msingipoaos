@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import {
   AlertTriangle,
   ArrowLeft,
+  FileText,
   Loader2,
   Mail,
   Pencil,
@@ -17,6 +18,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { ErrorAlert } from '@/components/academics/shared';
+import { LearnerStatementDialog } from '@/components/finance/LearnerStatementDialog';
 import { EditStudentDialog } from '@/components/students/EditStudentDialog';
 import { useAsync } from '@/hooks/useAsync';
 import { academicsApi, studentsApi } from '@/lib/api';
@@ -57,6 +59,7 @@ function StudentProfileContent() {
   const canAccess = Boolean(token && role && STAFF_ROLES.includes(role) && studentId);
 
   const [editOpen, setEditOpen] = useState(false);
+  const [statementOpen, setStatementOpen] = useState(false);
 
   useEffect(() => {
     if (role && !STAFF_ROLES.includes(role)) {
@@ -77,6 +80,7 @@ function StudentProfileContent() {
 
   if (!role || !STAFF_ROLES.includes(role)) return null;
   const canWrite = role === 'SCHOOL_ADMIN' || role === 'DEPUTY_HEAD';
+  const canViewFinance = role === 'SCHOOL_ADMIN' || role === 'BURSAR';
 
   if (loading && !data) {
     return (
@@ -103,15 +107,22 @@ function StudentProfileContent() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <Button variant="ghost" size="sm" nativeButton={false} render={<Link href="/dashboard/students" />}>
           <ArrowLeft className="size-4" /> Back to Students
         </Button>
-        {canWrite && (
-          <Button className="h-9 font-semibold" onClick={() => setEditOpen(true)}>
-            <Pencil className="size-4" /> Edit Profile
-          </Button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {canViewFinance && (
+            <Button variant="outline" className="h-9 bg-white" onClick={() => setStatementOpen(true)}>
+              <FileText className="size-4 text-primary" /> Fee Statement
+            </Button>
+          )}
+          {canWrite && (
+            <Button className="h-9 font-semibold" onClick={() => setEditOpen(true)}>
+              <Pencil className="size-4" /> Edit Profile
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Header Card */}
@@ -300,6 +311,14 @@ function StudentProfileContent() {
           </CardContent>
         </Card>
       </div>
+
+      {canViewFinance && (
+        <LearnerStatementDialog
+          open={statementOpen}
+          onOpenChange={setStatementOpen}
+          studentId={student._id}
+        />
+      )}
 
       {canWrite && (
         <EditStudentDialog

@@ -14,6 +14,7 @@ import {
   PaymentMethod,
   PAYMENT_STATUSES,
   PaymentStatus,
+  SCHOOL_LEVEL_TO_CURRICULUM_LEVELS,
   TERM_NAMES,
   TermName,
 } from '../constants';
@@ -29,14 +30,19 @@ import { Stream } from '../models/Stream';
 import { Student } from '../models/Student';
 import { User } from '../models/User';
 import * as paystackService from '../services/paystack.service';
+import { buildCsvWithBom } from '../utils/csv';
 import { AppError, asyncHandler } from '../utils/http';
 import { getSchoolId, toObjectId } from '../utils/tenant';
 import {
+  cloneFeeStructuresSchema,
   createExtraFeeSchema,
   createFeeStructureSchema,
   generateInvoicesSchema,
   manualPaymentSchema,
+  normalizePaymentReference,
   paystackInitSchema,
+  resolvePaymentSchema,
+  reversePaymentSchema,
   updateFeeStructureSchema,
   updateFinanceSettingsSchema,
 } from '../validators/finance.validators';
@@ -104,11 +110,23 @@ const populateInvoice = (q: ReturnType<typeof Invoice.findOne>) =>
     })
     .populate('academicYearId', 'name');
 
+const EMPTY_INVOICE_SUMMARY = {
+  totalBilled: 0,
+  totalCollected: 0,
+  totalBalance: 0,
+  collectionRate: 0,
+  optionalBilled: 0,
+  optionalCollected: 0,
+  optionalBalance: 0,
+};
+
 const populatePayment = (q: ReturnType<typeof Payment.findOne>) =>
   q
     .populate('studentId', 'firstName middleName lastName admissionNumber')
     .populate('invoiceId', 'invoiceNumber termName category title isOptional totalAmount amountPaid balance status')
-    .populate('recordedBy', 'firstName lastName role');
+    .populate('recordedBy', 'firstName lastName role')
+    .populate('reversedBy', 'firstName lastName role')
+    .populate('resolvedBy', 'firstName lastName role');
 
 // --------------------------------------------------------------- Paystack helper
 
@@ -311,6 +329,13 @@ export const createFeeStructure = asyncHandler(async (req: Request, res: Respons
   const schoolId = getSchoolId(req);
   const input = req.body as z.infer<typeof createFeeStructureSchema>;
 
+  const school = await School.findById(schoolId).select('levelsOffered').lean();
+  if (!school) throw new AppError(404, 'School not found');
+  const allowedLevels = school.levelsOffered.flatMap((l) => SCHOOL_LEVEL_TO_CURRICULUM_LEVELS[l]);
+  if (!allowedLevels.includes(input.level)) {
+    throw new AppError(400, 'Selected level is not offered by this school');
+  }
+
   const year = await resolveAcademicYear(schoolId, input.academicYearId);
   let gradeId: Types.ObjectId | null = null;
   if (input.gradeId) {
@@ -409,32 +434,155 @@ function matchFeeStructure(
   );
 }
 
+const eatTodayIso = () => new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10);
+
+type GuardianEntry = {
+  isPrimary?: boolean;
+  parentUserId?: { firstName?: string; lastName?: string; phone?: string } | null;
+};
+
+function pickPrimaryGuardian(guardians?: GuardianEntry[] | null): {
+  firstName: string;
+  lastName: string;
+  phone?: string;
+} | null {
+  if (!Array.isArray(guardians) || guardians.length === 0) return null;
+  const chosen =
+    guardians.find((g) => g.isPrimary && g.parentUserId?.phone) ??
+    guardians.find((g) => g.parentUserId?.phone) ??
+    guardians.find((g) => g.isPrimary && g.parentUserId) ??
+    guardians.find((g) => g.parentUserId);
+  const p = chosen?.parentUserId;
+  if (!p?.firstName) return null;
+  return {
+    firstName: p.firstName,
+    lastName: p.lastName ?? '',
+    ...(p.phone ? { phone: p.phone } : {}),
+  };
+}
+
+export const cloneFeeStructures = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const input = req.body as z.infer<typeof cloneFeeStructuresSchema>;
+
+  const sourceYearId = toObjectId(input.sourceAcademicYearId, 'source academic year');
+  const targetYearId = toObjectId(input.targetAcademicYearId, 'target academic year');
+
+  const [sourceYear, targetYear] = await Promise.all([
+    AcademicYear.findOne({ _id: sourceYearId, schoolId }).select('_id name').lean(),
+    AcademicYear.findOne({ _id: targetYearId, schoolId }).select('_id name').lean(),
+  ]);
+  if (!sourceYear) throw new AppError(404, 'Source academic year not found');
+  if (!targetYear) throw new AppError(404, 'Target academic year not found');
+
+  const sourceStructures = await FeeStructure.find({
+    schoolId,
+    academicYearId: sourceYearId,
+    termName: input.sourceTermName,
+  }).lean();
+
+  if (sourceStructures.length === 0) {
+    throw new AppError(
+      400,
+      `No fee structures found in ${sourceYear.name} ${input.sourceTermName} to clone`,
+    );
+  }
+
+  const existingTargets = await FeeStructure.find({
+    schoolId,
+    academicYearId: targetYearId,
+    termName: input.targetTermName,
+  })
+    .select('level gradeId boardingStatus')
+    .lean();
+
+  const existingKeys = new Set(
+    existingTargets.map((f) => `${f.level}:${f.gradeId ? String(f.gradeId) : 'ALL'}:${f.boardingStatus}`),
+  );
+
+  const toInsert = sourceStructures
+    .filter((f) => !existingKeys.has(`${f.level}:${f.gradeId ? String(f.gradeId) : 'ALL'}:${f.boardingStatus}`))
+    .map((f) => ({
+      schoolId,
+      academicYearId: targetYearId,
+      termName: input.targetTermName,
+      level: f.level,
+      gradeId: f.gradeId ?? null,
+      boardingStatus: f.boardingStatus,
+      items: f.items.map((it) => ({ name: it.name, amount: it.amount, isOptional: it.isOptional })),
+      totalMandatoryAmount: roundKes(
+        f.items.reduce((acc, it) => (it.isOptional ? acc : acc + it.amount), 0),
+      ),
+    }));
+
+  const skipped = sourceStructures.length - toInsert.length;
+
+  if (toInsert.length === 0) {
+    res.status(200).json({
+      success: true,
+      message: `All ${skipped} fee structure${skipped === 1 ? '' : 's'} already exist in ${targetYear.name} ${input.targetTermName}`,
+      data: { created: 0, skipped },
+    });
+    return;
+  }
+
+  await FeeStructure.insertMany(toInsert, { ordered: true });
+  res.status(201).json({
+    success: true,
+    message: `Cloned ${toInsert.length} fee structure${toInsert.length === 1 ? '' : 's'} to ${targetYear.name} ${input.targetTermName}${skipped ? ` (${skipped} skipped — already exist)` : ''}`,
+    data: { created: toInsert.length, skipped },
+  });
+});
+
 export const generateInvoices = asyncHandler(async (req: Request, res: Response) => {
   const schoolId = getSchoolId(req);
   const input = req.body as z.infer<typeof generateInvoicesSchema>;
 
   const year = await resolveAcademicYear(schoolId, input.academicYearId);
 
-  const gradeFilter: Record<string, unknown> = { schoolId };
-  if (input.gradeId) gradeFilter._id = toObjectId(input.gradeId, 'grade');
-  else if (input.level) gradeFilter.level = input.level;
+  let grades: Array<{ _id: Types.ObjectId; name: string; level: CurriculumLevel }>;
+  let students: Array<{ _id: Types.ObjectId; currentGradeId: Types.ObjectId; boardingStatus: 'DAY' | 'BOARDING' }>;
 
-  const grades = await Grade.find(gradeFilter).select('_id name level').lean();
-  if (grades.length === 0) {
-    throw new AppError(404, 'No matching grades found for this school');
+  if (input.studentId) {
+    const single = await Student.findOne({
+      _id: toObjectId(input.studentId, 'student'),
+      schoolId,
+      status: 'ACTIVE',
+    })
+      .select('_id currentGradeId boardingStatus')
+      .lean();
+    if (!single) {
+      throw new AppError(404, 'Active learner not found in this school');
+    }
+    const grade = await Grade.findOne({ _id: single.currentGradeId, schoolId })
+      .select('_id name level')
+      .lean();
+    if (!grade) {
+      throw new AppError(404, 'Learner’s grade was not found');
+    }
+    grades = [grade];
+    students = [single];
+  } else {
+    const gradeFilter: Record<string, unknown> = { schoolId };
+    if (input.gradeId) gradeFilter._id = toObjectId(input.gradeId, 'grade');
+    else if (input.level) gradeFilter.level = input.level;
+
+    grades = await Grade.find(gradeFilter).select('_id name level').lean();
+    if (grades.length === 0) {
+      throw new AppError(404, 'No matching grades found for this school');
+    }
+
+    students = await Student.find({
+      schoolId,
+      status: 'ACTIVE',
+      currentGradeId: { $in: grades.map((g) => g._id) },
+    })
+      .select('_id currentGradeId boardingStatus')
+      .lean();
   }
 
   const gradeMap = new Map(grades.map((g) => [String(g._id), g]));
-  const gradeIds = grades.map((g) => g._id);
   const levels = [...new Set(grades.map((g) => g.level))];
-
-  const students = await Student.find({
-    schoolId,
-    status: 'ACTIVE',
-    currentGradeId: { $in: gradeIds },
-  })
-    .select('_id currentGradeId boardingStatus')
-    .lean();
 
   if (students.length === 0) {
     res.json({
@@ -603,7 +751,7 @@ export const listInvoices = asyncHandler(async (req: Request, res: Response) => 
         success: true,
         data: {
           invoices: [],
-          summary: { totalBilled: 0, totalCollected: 0, totalBalance: 0, collectionRate: 0 },
+          summary: EMPTY_INVOICE_SUMMARY,
           pagination: { page, limit, total: 0, totalPages: 1 },
         },
       });
@@ -618,7 +766,7 @@ export const listInvoices = asyncHandler(async (req: Request, res: Response) => 
         success: true,
         data: {
           invoices: [],
-          summary: { totalBilled: 0, totalCollected: 0, totalBalance: 0, collectionRate: 0 },
+          summary: EMPTY_INVOICE_SUMMARY,
           pagination: { page, limit, total: 0, totalPages: 1 },
         },
       });
@@ -635,7 +783,7 @@ export const listInvoices = asyncHandler(async (req: Request, res: Response) => 
           success: true,
           data: {
             invoices: [],
-            summary: { totalBilled: 0, totalCollected: 0, totalBalance: 0, collectionRate: 0 },
+            summary: EMPTY_INVOICE_SUMMARY,
             pagination: { page, limit, total: 0, totalPages: 1 },
           },
         });
@@ -660,7 +808,7 @@ export const listInvoices = asyncHandler(async (req: Request, res: Response) => 
         success: true,
         data: {
           invoices: [],
-          summary: { totalBilled: 0, totalCollected: 0, totalBalance: 0, collectionRate: 0 },
+          summary: EMPTY_INVOICE_SUMMARY,
           pagination: { page, limit, total: 0, totalPages: 1 },
         },
       });
@@ -692,14 +840,18 @@ export const listInvoices = asyncHandler(async (req: Request, res: Response) => 
   // Exclude VOID invoices from financial KPI totals so voiding never inflates billing.
   const kpiMatch = { ...filter, ...(filter.status ? {} : { status: { $ne: 'VOID' } }) };
 
-  const [invoices, total, agg] = await Promise.all([
+  const isParent = req.user!.role === 'PARENT';
+  const [invoicesRaw, total, agg] = await Promise.all([
     Invoice.find(filter)
       .populate({
         path: 'studentId',
-        select: 'firstName middleName lastName admissionNumber currentGradeId currentStreamId boardingStatus',
+        select: isParent
+          ? 'firstName middleName lastName admissionNumber currentGradeId currentStreamId boardingStatus'
+          : 'firstName middleName lastName admissionNumber currentGradeId currentStreamId boardingStatus guardians',
         populate: [
           { path: 'currentGradeId', select: 'name level' },
           { path: 'currentStreamId', select: 'name' },
+          ...(!isParent ? [{ path: 'guardians.parentUserId', select: 'firstName lastName phone' }] : []),
         ],
       })
       .populate('academicYearId', 'name')
@@ -708,30 +860,70 @@ export const listInvoices = asyncHandler(async (req: Request, res: Response) => 
       .limit(limit)
       .lean(),
     Invoice.countDocuments(filter),
-    Invoice.aggregate<{ totalBilled: number; totalCollected: number; totalBalance: number }>([
+    Invoice.aggregate<{
+      totalBilled: number;
+      totalCollected: number;
+      totalBalance: number;
+      optionalBilled: number;
+      optionalCollected: number;
+      optionalBalance: number;
+    }>([
       { $match: kpiMatch },
       {
         $group: {
           _id: null,
-          totalBilled: { $sum: '$totalAmount' },
-          totalCollected: { $sum: '$amountPaid' },
-          totalBalance: { $sum: '$balance' },
+          totalBilled: { $sum: { $cond: [{ $eq: ['$isOptional', true] }, 0, '$totalAmount'] } },
+          totalCollected: { $sum: { $cond: [{ $eq: ['$isOptional', true] }, 0, '$amountPaid'] } },
+          totalBalance: { $sum: { $cond: [{ $eq: ['$isOptional', true] }, 0, '$balance'] } },
+          optionalBilled: { $sum: { $cond: [{ $eq: ['$isOptional', true] }, '$totalAmount', 0] } },
+          optionalCollected: { $sum: { $cond: [{ $eq: ['$isOptional', true] }, '$amountPaid', 0] } },
+          optionalBalance: { $sum: { $cond: [{ $eq: ['$isOptional', true] }, '$balance', 0] } },
         },
       },
     ]),
   ]);
 
-  const raw = agg[0] ?? { totalBilled: 0, totalCollected: 0, totalBalance: 0 };
+  const invoices = isParent
+    ? invoicesRaw
+    : invoicesRaw.map((inv) => {
+        const studentObj = inv.studentId as unknown as
+          | (Record<string, unknown> & { guardians?: GuardianEntry[] })
+          | null;
+        if (!studentObj) return inv;
+        const primaryGuardian = pickPrimaryGuardian(studentObj.guardians);
+        const rest = { ...studentObj };
+        delete rest.guardians;
+        return {
+          ...inv,
+          studentId: {
+            ...rest,
+            primaryGuardian,
+          },
+        };
+      });
+
+  const raw = agg[0] ?? EMPTY_INVOICE_SUMMARY;
   const totalBilled = roundKes(raw.totalBilled);
   const totalCollected = roundKes(raw.totalCollected);
   const totalBalance = roundKes(raw.totalBalance);
+  const optionalBilled = roundKes(raw.optionalBilled);
+  const optionalCollected = roundKes(raw.optionalCollected);
+  const optionalBalance = roundKes(raw.optionalBalance);
   const collectionRate = totalBilled > 0 ? Math.round((totalCollected / totalBilled) * 1000) / 10 : 0;
 
   res.json({
     success: true,
     data: {
       invoices,
-      summary: { totalBilled, totalCollected, totalBalance, collectionRate },
+      summary: {
+        totalBilled,
+        totalCollected,
+        totalBalance,
+        collectionRate,
+        optionalBilled,
+        optionalCollected,
+        optionalBalance,
+      },
       pagination: {
         page,
         limit,
@@ -790,9 +982,14 @@ export const recordManualPayment = asyncHandler(async (req: Request, res: Respon
         throw new AppError(400, `Payment amount exceeds remaining balance of KES ${invoice.balance.toLocaleString()}`);
       }
 
-      const duplicate = await Payment.exists({ schoolId, reference: input.reference }).session(session);
+      const reference = normalizePaymentReference(input.reference);
+      const duplicate = await Payment.exists({
+        schoolId,
+        status: { $in: ['PENDING', 'SUCCESS', 'NEEDS_REVIEW'] },
+        reference: new RegExp(`^${escapeRegex(reference)}$`, 'i'),
+      }).session(session);
       if (duplicate) {
-        throw new AppError(409, `A payment with reference "${input.reference}" has already been recorded`);
+        throw new AppError(409, `A payment with reference "${reference}" has already been recorded`);
       }
 
       const yearTag = await resolveReceiptYearTag(schoolId, invoice.academicYearId, session);
@@ -808,7 +1005,7 @@ export const recordManualPayment = asyncHandler(async (req: Request, res: Respon
             studentId: invoice.studentId,
             amount,
             method: input.method,
-            reference: input.reference,
+            reference,
             status: 'SUCCESS',
             paidAt: input.paidAt ?? new Date(),
             recordedBy: toObjectId(req.user!.userId, 'user'),
@@ -900,7 +1097,14 @@ export const updateFinanceSettings = asyncHandler(async (req: Request, res: Resp
   };
 
   if (input.onlinePaymentsEnabled !== undefined) {
-    updateFields.onlinePaymentsEnabled = input.onlinePaymentsEnabled;
+    if (req.user!.role !== 'SCHOOL_ADMIN') {
+      const existing = await FinanceSettings.findOne({ schoolId }).select('onlinePaymentsEnabled').lean();
+      if (input.onlinePaymentsEnabled !== Boolean(existing?.onlinePaymentsEnabled)) {
+        throw new AppError(403, 'Only a School Admin can enable or disable online payments');
+      }
+    } else {
+      updateFields.onlinePaymentsEnabled = input.onlinePaymentsEnabled;
+    }
   }
 
   const settings = await FinanceSettings.findOneAndUpdate(
@@ -962,10 +1166,38 @@ export const createExtraFee = asyncHandler(async (req: Request, res: Response) =
   const session = await mongoose.startSession();
   try {
     let createdCount = 0;
+    let skippedCount = 0;
 
     await session.withTransaction(async () => {
-      const startSeq = await nextSequence(schoolId, `EXT-${yearTag}-${tCode}`, students.length, session);
-      const docs = students.map((s, idx) => ({
+      createdCount = 0;
+      skippedCount = 0;
+
+      let targetStudents = students;
+      if (!input.allowDuplicate) {
+        const existing = await Invoice.find({
+          schoolId,
+          academicYearId: year._id,
+          termName: input.termName,
+          category: 'EXTRA_FEE',
+          status: { $ne: 'VOID' },
+          studentId: { $in: students.map((s) => s._id) },
+          title: new RegExp(`^${escapeRegex(input.title)}$`, 'i'),
+        })
+          .select('studentId')
+          .session(session)
+          .lean();
+
+        const alreadyBilled = new Set(existing.map((inv) => String(inv.studentId)));
+        targetStudents = students.filter((s) => !alreadyBilled.has(String(s._id)));
+        skippedCount = students.length - targetStudents.length;
+      }
+
+      if (targetStudents.length === 0) {
+        return;
+      }
+
+      const startSeq = await nextSequence(schoolId, `EXT-${yearTag}-${tCode}`, targetStudents.length, session);
+      const docs = targetStudents.map((s, idx) => ({
         schoolId,
         invoiceNumber: `EXT-${yearTag}-${tCode}-${String(startSeq + idx).padStart(4, '0')}`,
         studentId: s._id,
@@ -987,11 +1219,26 @@ export const createExtraFee = asyncHandler(async (req: Request, res: Response) =
       createdCount = docs.length;
     });
 
+    if (createdCount === 0) {
+      res.status(200).json({
+        success: true,
+        message: `All ${skippedCount} targeted learner${skippedCount === 1 ? '' : 's'} already have an active invoice for "${input.title}"`,
+        data: {
+          created: 0,
+          skipped: skippedCount,
+          title: input.title,
+          totalExpected: 0,
+        },
+      });
+      return;
+    }
+
     res.status(201).json({
       success: true,
-      message: `Introduced "${input.title}" for ${createdCount} learner${createdCount === 1 ? '' : 's'}`,
+      message: `Introduced "${input.title}" for ${createdCount} learner${createdCount === 1 ? '' : 's'}${skippedCount ? ` (${skippedCount} skipped — already billed)` : ''}`,
       data: {
         created: createdCount,
+        skipped: skippedCount,
         title: input.title,
         totalExpected: roundKes(createdCount * amount),
       },
@@ -999,6 +1246,89 @@ export const createExtraFee = asyncHandler(async (req: Request, res: Response) =
   } finally {
     await session.endSession();
   }
+});
+
+// ------------------------------------------------ Reversal & Needs-Review Actions
+
+export const reverseManualPayment = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const { reason } = req.body as z.infer<typeof reversePaymentSchema>;
+  const paymentId = toObjectId(req.params.id, 'payment');
+
+  const session = await mongoose.startSession();
+  try {
+    let updatedInvoiceId!: Types.ObjectId;
+
+    await session.withTransaction(async () => {
+      const payment = await Payment.findOne({ _id: paymentId, schoolId }).session(session);
+      if (!payment) throw new AppError(404, 'Payment not found');
+      if (payment.method === 'PAYSTACK') {
+        throw new AppError(400, 'Only manual payments can be reversed here. Use Paystack dashboard for online refunds.');
+      }
+      if (payment.status === 'REVERSED') {
+        throw new AppError(409, 'This payment has already been reversed');
+      }
+      if (payment.status !== 'SUCCESS') {
+        throw new AppError(400, 'Only successful manual payments can be reversed');
+      }
+
+      const invoice = await Invoice.findOne({ _id: payment.invoiceId, schoolId }).session(session);
+      if (!invoice || invoice.status === 'VOID') {
+        throw new AppError(409, 'Target invoice is missing or voided and cannot be adjusted');
+      }
+
+      payment.status = 'REVERSED';
+      payment.reversedAt = new Date();
+      payment.reversedBy = toObjectId(req.user!.userId, 'user');
+      payment.reversalReason = reason;
+      await payment.save({ session });
+
+      invoice.amountPaid = Math.max(0, roundKes(invoice.amountPaid - payment.amount));
+      invoice.balance = Math.max(0, roundKes(invoice.totalAmount - invoice.amountPaid));
+      invoice.status = invoice.amountPaid <= 0 ? 'UNPAID' : invoice.balance <= 0 ? 'PAID' : 'PARTIAL';
+      await invoice.save({ session });
+
+      updatedInvoiceId = invoice._id;
+    });
+
+    const [payment, invoice] = await Promise.all([
+      populatePayment(Payment.findOne({ _id: paymentId, schoolId })).lean(),
+      populateInvoice(Invoice.findOne({ _id: updatedInvoiceId, schoolId })).lean(),
+    ]);
+
+    res.json({
+      success: true,
+      message: 'Payment reversed and invoice balance restored',
+      data: { payment, invoice },
+    });
+  } finally {
+    await session.endSession();
+  }
+});
+
+export const resolvePaymentReview = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const { resolutionNote } = req.body as z.infer<typeof resolvePaymentSchema>;
+  const paymentId = toObjectId(req.params.id, 'payment');
+
+  const doc = await Payment.findOne({ _id: paymentId, schoolId });
+  if (!doc) throw new AppError(404, 'Payment not found');
+  if (doc.status !== 'NEEDS_REVIEW') {
+    throw new AppError(409, 'Only payments flagged as Needs Review can be resolved');
+  }
+
+  doc.status = 'SUCCESS';
+  doc.resolvedAt = new Date();
+  doc.resolvedBy = toObjectId(req.user!.userId, 'user');
+  doc.resolutionNote = resolutionNote;
+  await doc.save();
+
+  const payment = await populatePayment(Payment.findOne({ _id: paymentId, schoolId })).lean();
+  res.json({
+    success: true,
+    message: 'Payment review marked as resolved',
+    data: { payment },
+  });
 });
 
 export const initializePaystackPayment = asyncHandler(async (req: Request, res: Response) => {
@@ -1258,7 +1588,24 @@ export const listPayments = asyncHandler(async (req: Request, res: Response) => 
   }
   if (typeof req.query.search === 'string' && req.query.search.trim() !== '') {
     const rx = new RegExp(escapeRegex(req.query.search.trim()), 'i');
-    filter.$or = [{ receiptNumber: rx }, { reference: rx }];
+    const studentScope = filter.studentId as { $in?: Types.ObjectId[] } | Types.ObjectId | undefined;
+    const matchedStudents = await Student.find({
+      schoolId,
+      ...(studentScope
+        ? typeof studentScope === 'object' && '$in' in studentScope && studentScope.$in
+          ? { _id: { $in: studentScope.$in } }
+          : { _id: studentScope }
+        : {}),
+      $or: [{ firstName: rx }, { middleName: rx }, { lastName: rx }, { admissionNumber: rx }],
+    })
+      .select('_id')
+      .lean();
+
+    filter.$or = [
+      { receiptNumber: rx },
+      { reference: rx },
+      ...(matchedStudents.length > 0 ? [{ studentId: { $in: matchedStudents.map((s) => s._id) } }] : []),
+    ];
   }
 
   const [payments, total] = await Promise.all([
@@ -1266,6 +1613,8 @@ export const listPayments = asyncHandler(async (req: Request, res: Response) => 
       .populate('studentId', 'firstName middleName lastName admissionNumber')
       .populate('invoiceId', 'invoiceNumber termName category title isOptional totalAmount amountPaid balance status')
       .populate('recordedBy', 'firstName lastName role')
+      .populate('reversedBy', 'firstName lastName role')
+      .populate('resolvedBy', 'firstName lastName role')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
@@ -1285,4 +1634,434 @@ export const listPayments = asyncHandler(async (req: Request, res: Response) => 
       },
     },
   });
+});
+
+// ------------------------------------------------ Statements, Parent Portal & CSV Exports
+
+export const getLearnerStatement = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const sid = toObjectId(req.params.studentId, 'student');
+
+  const studentExists = await Student.exists({ _id: sid, schoolId });
+  if (!studentExists) throw new AppError(404, 'Learner not found');
+
+  if (req.user!.role === 'PARENT') {
+    const childIds = await getParentStudentIds(schoolId, req.user!.userId);
+    if (!childIds.some((id) => id.equals(sid))) {
+      throw new AppError(403, 'You can only view fee statements for your linked children');
+    }
+  }
+
+  const [school, student, invoices, payments] = await Promise.all([
+    School.findById(schoolId).select('name code address phone email').lean(),
+    Student.findOne({ _id: sid, schoolId })
+      .select('firstName middleName lastName admissionNumber upi boardingStatus currentGradeId currentStreamId')
+      .populate('currentGradeId', 'name level')
+      .populate('currentStreamId', 'name')
+      .lean(),
+    Invoice.find({ schoolId, studentId: sid, status: { $ne: 'VOID' } })
+      .populate('academicYearId', 'name')
+      .sort({ createdAt: 1 })
+      .lean(),
+    Payment.find({ schoolId, studentId: sid, status: 'SUCCESS' })
+      .populate('invoiceId', 'invoiceNumber termName category title isOptional')
+      .sort({ paidAt: 1, createdAt: 1 })
+      .lean(),
+  ]);
+
+  let totalBilled = 0;
+  let totalPaid = 0;
+  let optionalBilled = 0;
+  let optionalPaid = 0;
+
+  for (const inv of invoices) {
+    if (inv.isOptional) {
+      optionalBilled += inv.totalAmount;
+      optionalPaid += inv.amountPaid;
+    } else {
+      totalBilled += inv.totalAmount;
+      totalPaid += inv.amountPaid;
+    }
+  }
+
+  const rawEntries: Array<{
+    id: string;
+    date: Date;
+    type: 'DEBIT' | 'CREDIT';
+    reference: string;
+    description: string;
+    termLabel: string;
+    category: 'TERM_FEE' | 'EXTRA_FEE' | 'PAYMENT';
+    isOptional: boolean;
+    debit: number;
+    credit: number;
+    method?: PaymentMethod;
+  }> = [];
+
+  for (const inv of invoices) {
+    const yr = (inv.academicYearId as unknown as { name?: string } | null)?.name ?? '';
+    const isExtra = inv.category === 'EXTRA_FEE';
+    rawEntries.push({
+      id: `inv-${String(inv._id)}`,
+      date: inv.createdAt,
+      type: 'DEBIT',
+      reference: inv.invoiceNumber,
+      description: isExtra && inv.title ? inv.title : `${inv.termName} Fees`,
+      termLabel: yr ? `${yr} · ${inv.termName}` : inv.termName,
+      category: isExtra ? 'EXTRA_FEE' : 'TERM_FEE',
+      isOptional: Boolean(inv.isOptional),
+      debit: roundKes(inv.totalAmount),
+      credit: 0,
+    });
+  }
+
+  for (const p of payments) {
+    const invObj = p.invoiceId as unknown as {
+      invoiceNumber?: string;
+      termName?: TermName;
+      title?: string;
+      isOptional?: boolean;
+    } | null;
+    rawEntries.push({
+      id: `pay-${String(p._id)}`,
+      date: p.paidAt ?? p.createdAt,
+      type: 'CREDIT',
+      reference: p.receiptNumber,
+      description: `Payment (${p.reference})${invObj?.title ? ` — ${invObj.title}` : ''}`,
+      termLabel: invObj?.termName ?? '',
+      category: 'PAYMENT',
+      isOptional: Boolean(invObj?.isOptional),
+      debit: 0,
+      credit: roundKes(p.amount),
+      method: p.method,
+    });
+  }
+
+  rawEntries.sort((a, b) => {
+    const diff = new Date(a.date).getTime() - new Date(b.date).getTime();
+    if (diff !== 0) return diff;
+    return a.type === b.type ? 0 : a.type === 'DEBIT' ? -1 : 1;
+  });
+
+  let runningBalance = 0;
+  const entries = rawEntries.map((entry) => {
+    runningBalance = roundKes(runningBalance + entry.debit - entry.credit);
+    return {
+      ...entry,
+      date: new Date(entry.date).toISOString(),
+      runningBalance,
+    };
+  });
+
+  const roundedBilled = roundKes(totalBilled);
+  const roundedPaid = roundKes(totalPaid);
+  const roundedOptBilled = roundKes(optionalBilled);
+  const roundedOptPaid = roundKes(optionalPaid);
+
+  res.json({
+    success: true,
+    data: {
+      school,
+      student,
+      entries,
+      summary: {
+        totalBilled: roundedBilled,
+        totalPaid: roundedPaid,
+        netBalance: Math.max(0, roundKes(roundedBilled - roundedPaid)),
+        optionalBilled: roundedOptBilled,
+        optionalPaid: roundedOptPaid,
+        optionalBalance: Math.max(0, roundKes(roundedOptBilled - roundedOptPaid)),
+      },
+      generatedAt: new Date().toISOString(),
+    },
+  });
+});
+
+export const getParentPortal = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const parentId = toObjectId(req.user!.userId, 'user');
+
+  const [children, existingSettings] = await Promise.all([
+    Student.find({ schoolId, 'guardians.parentUserId': parentId })
+      .select('firstName middleName lastName admissionNumber currentGradeId currentStreamId')
+      .populate('currentGradeId', 'name level')
+      .populate('currentStreamId', 'name')
+      .lean(),
+    FinanceSettings.findOne({ schoolId }).lean(),
+  ]);
+
+  const settings = existingSettings
+    ? {
+        ...existingSettings,
+        paymentAccounts: (existingSettings.paymentAccounts ?? []).filter((a) => a.isActive !== false),
+        confirmationContact: {
+          officeName: existingSettings.confirmationContact?.officeName || 'Accounts / Bursar Office',
+          phone: existingSettings.confirmationContact?.phone,
+          whatsapp: existingSettings.confirmationContact?.whatsapp,
+          email: existingSettings.confirmationContact?.email,
+          officeHours: existingSettings.confirmationContact?.officeHours,
+          instructions: existingSettings.confirmationContact?.instructions || DEFAULT_CONFIRMATION_INSTRUCTIONS,
+        },
+      }
+    : {
+        schoolId,
+        onlinePaymentsEnabled: false,
+        paymentAccounts: [],
+        confirmationContact: {
+          officeName: 'Accounts / Bursar Office',
+          instructions: DEFAULT_CONFIRMATION_INSTRUCTIONS,
+        },
+      };
+
+  if (children.length === 0) {
+    res.json({
+      success: true,
+      data: { children: [], invoices: [], payments: [], settings },
+    });
+    return;
+  }
+
+  const childIds = children.map((c) => c._id);
+
+  const [invoices, payments] = await Promise.all([
+    Invoice.find({ schoolId, studentId: { $in: childIds }, status: { $ne: 'VOID' } })
+      .populate({
+        path: 'studentId',
+        select: 'firstName middleName lastName admissionNumber currentGradeId currentStreamId boardingStatus',
+        populate: [
+          { path: 'currentGradeId', select: 'name level' },
+          { path: 'currentStreamId', select: 'name' },
+        ],
+      })
+      .populate('academicYearId', 'name')
+      .sort({ createdAt: -1 })
+      .lean(),
+    Payment.find({ schoolId, studentId: { $in: childIds } })
+      .populate('studentId', 'firstName middleName lastName admissionNumber')
+      .populate('invoiceId', 'invoiceNumber termName category title isOptional totalAmount amountPaid balance status')
+      .populate('recordedBy', 'firstName lastName role')
+      .sort({ createdAt: -1 })
+      .lean(),
+  ]);
+
+  res.json({
+    success: true,
+    data: { children, invoices, payments, settings },
+  });
+});
+
+export const exportPaymentsCsv = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const filter: Record<string, unknown> = { schoolId };
+
+  if (typeof req.query.method === 'string' && req.query.method !== '') {
+    if (!PAYMENT_METHODS.includes(req.query.method as PaymentMethod)) {
+      throw new AppError(400, 'Invalid payment method filter');
+    }
+    filter.method = req.query.method;
+  }
+  if (typeof req.query.status === 'string' && req.query.status !== '') {
+    if (!PAYMENT_STATUSES.includes(req.query.status as PaymentStatus)) {
+      throw new AppError(400, 'Invalid payment status filter');
+    }
+    filter.status = req.query.status;
+  }
+
+  const dateFilter: Record<string, Date> = {};
+  if (typeof req.query.from === 'string' && req.query.from !== '') {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(req.query.from)) {
+      throw new AppError(400, 'Invalid "from" date (expected YYYY-MM-DD)');
+    }
+    dateFilter.$gte = new Date(`${req.query.from}T00:00:00.000+03:00`);
+  }
+  if (typeof req.query.to === 'string' && req.query.to !== '') {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(req.query.to)) {
+      throw new AppError(400, 'Invalid "to" date (expected YYYY-MM-DD)');
+    }
+    dateFilter.$lte = new Date(`${req.query.to}T23:59:59.999+03:00`);
+  }
+  if (Object.keys(dateFilter).length > 0) {
+    filter.paidAt = dateFilter;
+  }
+
+  const payments = await Payment.find(filter)
+    .populate({
+      path: 'studentId',
+      select: 'firstName middleName lastName admissionNumber currentGradeId',
+      populate: { path: 'currentGradeId', select: 'name' },
+    })
+    .populate('invoiceId', 'invoiceNumber category title termName')
+    .populate('recordedBy', 'firstName lastName')
+    .sort({ paidAt: -1, createdAt: -1 })
+    .lean();
+
+  const headers = [
+    'Receipt No',
+    'Paid Date',
+    'Admission No',
+    'Learner',
+    'Grade',
+    'Invoice No',
+    'Fee Type',
+    'Method',
+    'Reference',
+    'Amount (KES)',
+    'Status',
+    'Recorded By',
+  ];
+
+  const rows = payments.map((p) => {
+    const s = p.studentId as unknown as {
+      firstName?: string;
+      middleName?: string;
+      lastName?: string;
+      admissionNumber?: string;
+      currentGradeId?: { name?: string } | null;
+    } | null;
+    const inv = p.invoiceId as unknown as {
+      invoiceNumber?: string;
+      category?: string;
+      title?: string;
+      termName?: string;
+    } | null;
+    const rec = p.recordedBy as unknown as { firstName?: string; lastName?: string } | null;
+    const learnerName = s ? [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ') : '';
+    const paidDate = p.paidAt ? new Date(p.paidAt.getTime() + 3 * 3_600_000).toISOString().slice(0, 10) : '';
+    const feeType =
+      inv?.category === 'EXTRA_FEE' ? inv.title || 'Extra Fee' : inv?.termName ? `${inv.termName} Fee` : 'Term Fee';
+    return [
+      p.receiptNumber,
+      paidDate,
+      s?.admissionNumber ?? '',
+      learnerName,
+      s?.currentGradeId?.name ?? '',
+      inv?.invoiceNumber ?? '',
+      feeType,
+      p.method,
+      p.reference,
+      p.amount,
+      p.status,
+      rec ? `${rec.firstName ?? ''} ${rec.lastName ?? ''}`.trim() : '',
+    ];
+  });
+
+  const csv = buildCsvWithBom(headers, rows);
+  const filename = `Payments-Ledger-${eatTodayIso()}.csv`;
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.status(200).send(csv);
+});
+
+export const exportArrearsCsv = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const includeOptional = req.query.includeOptional === 'true';
+
+  const match: Record<string, unknown> = {
+    schoolId,
+    status: { $ne: 'VOID' },
+    ...(includeOptional ? {} : { isOptional: { $ne: true } }),
+  };
+
+  if (typeof req.query.academicYearId === 'string' && req.query.academicYearId !== '') {
+    match.academicYearId = toObjectId(req.query.academicYearId, 'academic year');
+  }
+  if (typeof req.query.termName === 'string' && req.query.termName !== '') {
+    if (!TERM_NAMES.includes(req.query.termName as TermName)) {
+      throw new AppError(400, 'Invalid term filter');
+    }
+    match.termName = req.query.termName;
+  }
+  if (typeof req.query.gradeId === 'string' && req.query.gradeId !== '') {
+    const gradeStudents = await Student.find({
+      schoolId,
+      currentGradeId: toObjectId(req.query.gradeId, 'grade'),
+    })
+      .select('_id')
+      .lean();
+    if (gradeStudents.length === 0) {
+      const csv = buildCsvWithBom(
+        ['Admission No', 'Learner', 'Grade', 'Stream', 'Guardian Name', 'Guardian Phone', 'Total Billed', 'Total Paid', 'Balance Due'],
+        [],
+      );
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="Fee-Arrears-${eatTodayIso()}.csv"`);
+      res.status(200).send(csv);
+      return;
+    }
+    match.studentId = { $in: gradeStudents.map((s) => s._id) };
+  }
+
+  const grouped = await Invoice.aggregate<{
+    _id: Types.ObjectId;
+    totalBilled: number;
+    totalPaid: number;
+    balanceDue: number;
+  }>([
+    { $match: match },
+    {
+      $group: {
+        _id: '$studentId',
+        totalBilled: { $sum: '$totalAmount' },
+        totalPaid: { $sum: '$amountPaid' },
+        balanceDue: { $sum: '$balance' },
+      },
+    },
+    { $match: { balanceDue: { $gt: 0 } } },
+    { $sort: { balanceDue: -1 } },
+  ]);
+
+  const studentDocs =
+    grouped.length > 0
+      ? await Student.find({ schoolId, _id: { $in: grouped.map((g) => g._id) } })
+          .select('firstName middleName lastName admissionNumber currentGradeId currentStreamId guardians')
+          .populate('currentGradeId', 'name')
+          .populate('currentStreamId', 'name')
+          .populate('guardians.parentUserId', 'firstName lastName phone')
+          .lean()
+      : [];
+
+  const studentMap = new Map(studentDocs.map((s) => [String(s._id), s]));
+
+  const headers = [
+    'Admission No',
+    'Learner',
+    'Grade',
+    'Stream',
+    'Guardian Name',
+    'Guardian Phone',
+    'Total Billed',
+    'Total Paid',
+    'Balance Due',
+  ];
+
+  const rows = grouped.map((row) => {
+    const s = studentMap.get(String(row._id)) as unknown as {
+      firstName?: string;
+      middleName?: string;
+      lastName?: string;
+      admissionNumber?: string;
+      currentGradeId?: { name?: string } | null;
+      currentStreamId?: { name?: string } | null;
+      guardians?: GuardianEntry[];
+    } | undefined;
+    const learnerName = s ? [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ') : '';
+    const g = pickPrimaryGuardian(s?.guardians);
+    return [
+      s?.admissionNumber ?? '',
+      learnerName,
+      s?.currentGradeId?.name ?? '',
+      s?.currentStreamId?.name ?? '',
+      g ? `${g.firstName} ${g.lastName}`.trim() : '',
+      g?.phone ?? '',
+      roundKes(row.totalBilled),
+      roundKes(row.totalPaid),
+      roundKes(row.balanceDue),
+    ];
+  });
+
+  const csv = buildCsvWithBom(headers, rows);
+  const filename = `Fee-Arrears-${eatTodayIso()}.csv`;
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.status(200).send(csv);
 });

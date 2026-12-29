@@ -17,6 +17,14 @@ const optionalTrimmed = (max: number) =>
     .optional()
     .transform((v) => (v ? v : undefined));
 
+export const normalizePaymentReference = (raw: string): string =>
+  raw.trim().replace(/\s+/g, ' ').toUpperCase();
+
+const endOfTodayEAT = (): Date => {
+  const eatDate = new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10);
+  return new Date(`${eatDate}T23:59:59.999+03:00`);
+};
+
 const optionalPhone = z
   .string()
   .trim()
@@ -24,10 +32,27 @@ const optionalPhone = z
   .refine((v) => !v || isValidPhone(v), 'Enter a valid phone number (e.g. 0712345678)')
   .transform((v) => (v ? normalizeKenyanPhone(v) : undefined));
 
+const optionalWhatsapp = z
+  .string()
+  .trim()
+  .optional()
+  .refine(
+    (v) => !v || /^\+\d{10,15}$/.test(normalizeKenyanPhone(v)),
+    'WhatsApp number must include country code (e.g. 0712345678 or +254712345678)',
+  )
+  .transform((v) => (v ? normalizeKenyanPhone(v) : undefined));
+
 const optionalDate = z.preprocess(
   (v) => (v === '' || v === null ? undefined : v),
   z.coerce.date({ error: 'Must be a valid date' }).optional(),
 );
+
+const boundedPaidAt = optionalDate
+  .refine((d) => !d || d.getTime() <= endOfTodayEAT().getTime(), 'Payment date cannot be in the future')
+  .refine(
+    (d) => !d || d.getTime() >= Date.now() - 5 * 366 * 86_400_000,
+    'Payment date cannot be more than 5 years in the past',
+  );
 
 const trimmed = (label: string, max = 100) =>
   z.string({ error: `${label} is required` }).trim().min(1, `${label} is required`).max(max, `${label} is too long`);
@@ -67,12 +92,26 @@ export const generateInvoicesSchema = z
     termName: z.enum(TERM_NAMES, { error: 'Select a valid term' }),
     level: z.enum(CURRICULUM_LEVELS).optional(),
     gradeId: objectIdString('grade').optional(),
+    studentId: objectIdString('student').optional(),
     includeOptionalItems: z.boolean().default(false),
-    dueDate: z.coerce.date({ error: 'Due date must be a valid date' }).optional(),
+    dueDate: optionalDate,
   })
   .superRefine((v, ctx) => {
-    if (!v.level && !v.gradeId) {
-      ctx.addIssue({ code: 'custom', message: 'Select a level or a specific grade' });
+    if (!v.level && !v.gradeId && !v.studentId) {
+      ctx.addIssue({ code: 'custom', message: 'Select a level, a specific grade, or a single learner' });
+    }
+  });
+
+export const cloneFeeStructuresSchema = z
+  .object({
+    sourceAcademicYearId: objectIdString('source academic year'),
+    sourceTermName: z.enum(TERM_NAMES, { error: 'Select a valid source term' }),
+    targetAcademicYearId: objectIdString('target academic year'),
+    targetTermName: z.enum(TERM_NAMES, { error: 'Select a valid target term' }),
+  })
+  .superRefine((v, ctx) => {
+    if (v.sourceAcademicYearId === v.targetAcademicYearId && v.sourceTermName === v.targetTermName) {
+      ctx.addIssue({ code: 'custom', message: 'Target year and term must differ from source' });
     }
   });
 
@@ -87,14 +126,31 @@ export const manualPaymentSchema = z.object({
     .string({ error: 'Reference code is required' })
     .trim()
     .min(2, 'Reference code is required')
-    .max(100, 'Reference code is too long'),
-  paidAt: optionalDate,
+    .max(100, 'Reference code is too long')
+    .transform(normalizePaymentReference),
+  paidAt: boundedPaidAt,
   notes: z
     .string()
     .trim()
     .max(500, 'Notes are too long')
     .optional()
     .transform((v) => (v ? v : undefined)),
+});
+
+export const reversePaymentSchema = z.object({
+  reason: z
+    .string({ error: 'Reversal reason is required' })
+    .trim()
+    .min(3, 'Enter a reversal reason (at least 3 characters)')
+    .max(400, 'Reason is too long'),
+});
+
+export const resolvePaymentSchema = z.object({
+  resolutionNote: z
+    .string({ error: 'Resolution note is required' })
+    .trim()
+    .min(3, 'Enter a resolution note (at least 3 characters)')
+    .max(400, 'Note is too long'),
 });
 
 export const paystackInitSchema = z.object({
@@ -118,29 +174,45 @@ export const paymentAccountSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
-export const updateFinanceSettingsSchema = z.object({
-  onlinePaymentsEnabled: z.boolean().optional(),
-  paymentAccounts: z.array(paymentAccountSchema).max(20, 'Maximum of 20 payment accounts allowed'),
-  confirmationContact: z.object({
-    officeName: z
-      .string()
-      .trim()
-      .max(100, 'Office name is too long')
-      .optional()
-      .transform((v) => v || 'Accounts / Bursar Office'),
-    phone: optionalPhone,
-    whatsapp: optionalPhone,
-    email: z
-      .string()
-      .trim()
-      .toLowerCase()
-      .optional()
-      .refine((v) => !v || z.string().email().safeParse(v).success, 'Enter a valid email address')
-      .transform((v) => (v ? v : undefined)),
-    officeHours: optionalTrimmed(120),
-    instructions: optionalTrimmed(600),
-  }),
-});
+export const updateFinanceSettingsSchema = z
+  .object({
+    onlinePaymentsEnabled: z.boolean().optional(),
+    paymentAccounts: z.array(paymentAccountSchema).max(20, 'Maximum of 20 payment accounts allowed'),
+    confirmationContact: z.object({
+      officeName: z
+        .string()
+        .trim()
+        .max(100, 'Office name is too long')
+        .optional()
+        .transform((v) => v || 'Accounts / Bursar Office'),
+      phone: optionalPhone,
+      whatsapp: optionalWhatsapp,
+      email: z
+        .string()
+        .trim()
+        .toLowerCase()
+        .optional()
+        .refine((v) => !v || z.string().email().safeParse(v).success, 'Enter a valid email address')
+        .transform((v) => (v ? v : undefined)),
+      officeHours: optionalTrimmed(120),
+      instructions: optionalTrimmed(600),
+    }),
+  })
+  .superRefine((v, ctx) => {
+    const seen = new Set<string>();
+    for (let i = 0; i < v.paymentAccounts.length; i++) {
+      const acc = v.paymentAccounts[i];
+      const key = `${acc.type}:${acc.accountNumber.trim().toLowerCase()}`;
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['paymentAccounts', i, 'accountNumber'],
+          message: `Duplicate payment account (${acc.accountNumber})`,
+        });
+      }
+      seen.add(key);
+    }
+  });
 
 export const createExtraFeeSchema = z
   .object({
@@ -156,6 +228,7 @@ export const createExtraFeeSchema = z
       .max(10_000_000, 'Amount is too large'),
     dueDate: optionalDate,
     isOptional: z.boolean().default(false),
+    allowDuplicate: z.boolean().default(false),
     academicYearId: objectIdString('academic year').optional(),
     termName: z.enum(TERM_NAMES, { error: 'Select a valid term' }),
     targetType: z.enum(EXTRA_FEE_TARGETS, { error: 'Select who should be billed' }),

@@ -235,4 +235,221 @@ describe('Manual-first Finance: settings, extra fees, cheque payments & Paystack
     expect(initRes.status).toBe(403);
     expect(initRes.body.message).toMatch(/disabled/i);
   });
+
+  it('reverses a mistaken manual payment, restores invoice balance, and allows reusing the reference', async () => {
+    const ctx = await seedSchoolContext('revA');
+
+    const [invA, invB] = await Invoice.create([
+      {
+        schoolId: ctx.school._id,
+        invoiceNumber: 'INV-2026-T1-0101',
+        studentId: ctx.student._id,
+        academicYearId: ctx.academicYear._id,
+        termName: 'Term 1',
+        category: 'TERM_FEE',
+        items: [{ name: 'Tuition', amount: 10_000 }],
+        totalAmount: 10_000,
+        amountPaid: 0,
+        balance: 10_000,
+        status: 'UNPAID',
+      },
+      {
+        schoolId: ctx.school._id,
+        invoiceNumber: 'INV-2026-T1-0102',
+        studentId: ctx.otherStudent._id,
+        academicYearId: ctx.academicYear._id,
+        termName: 'Term 1',
+        category: 'TERM_FEE',
+        items: [{ name: 'Tuition', amount: 10_000 }],
+        totalAmount: 10_000,
+        amountPaid: 0,
+        balance: 10_000,
+        status: 'UNPAID',
+      },
+    ]);
+
+    // Record payment against wrong sibling (invA) with lowercase reference -> normalized to uppercase.
+    const payRes = await request(app)
+      .post('/api/v1/finance/payments/manual')
+      .set(authHeaderFor(ctx.bursar))
+      .send({
+        invoiceId: String(invA._id),
+        amount: 6000,
+        method: 'MPESA_MANUAL',
+        reference: 'uaj99k12mn',
+      });
+    expect(payRes.status).toBe(201);
+    expect(payRes.body.data.payment.reference).toBe('UAJ99K12MN');
+    expect(payRes.body.data.invoice.balance).toBe(4000);
+    expect(payRes.body.data.invoice.status).toBe('PARTIAL');
+
+    // Case-insensitive duplicate rejected while active.
+    const dupRes = await request(app)
+      .post('/api/v1/finance/payments/manual')
+      .set(authHeaderFor(ctx.bursar))
+      .send({
+        invoiceId: String(invB._id),
+        amount: 6000,
+        method: 'MPESA_MANUAL',
+        reference: 'Uaj99K12Mn',
+      });
+    expect(dupRes.status).toBe(409);
+
+    // Search ledger by learner admission number finds the payment.
+    const searchRes = await request(app)
+      .get('/api/v1/finance/payments')
+      .query({ search: ctx.student.admissionNumber })
+      .set(authHeaderFor(ctx.bursar));
+    expect(searchRes.status).toBe(200);
+    expect(searchRes.body.data.payments).toHaveLength(1);
+
+    // Reverse mistaken payment.
+    const revRes = await request(app)
+      .post(`/api/v1/finance/payments/${payRes.body.data.payment._id}/reverse`)
+      .set(authHeaderFor(ctx.bursar))
+      .send({ reason: 'Recorded under wrong sibling' });
+    expect(revRes.status).toBe(200);
+    expect(revRes.body.data.payment.status).toBe('REVERSED');
+    expect(revRes.body.data.payment.reversalReason).toBe('Recorded under wrong sibling');
+    expect(revRes.body.data.invoice.amountPaid).toBe(0);
+    expect(revRes.body.data.invoice.balance).toBe(10_000);
+    expect(revRes.body.data.invoice.status).toBe('UNPAID');
+
+    // Re-record the exact same M-Pesa reference on the right sibling (invB) -> succeeds.
+    const reRecord = await request(app)
+      .post('/api/v1/finance/payments/manual')
+      .set(authHeaderFor(ctx.bursar))
+      .send({
+        invoiceId: String(invB._id),
+        amount: 6000,
+        method: 'MPESA_MANUAL',
+        reference: 'UAJ99K12MN',
+      });
+    expect(reRecord.status).toBe(201);
+    expect(reRecord.body.data.invoice.balance).toBe(4000);
+  });
+
+  it('resolves NEEDS_REVIEW payments, separates mandatory vs optional KPIs, and guards extra-fee duplicates', async () => {
+    const ctx = await seedSchoolContext('kpiA');
+
+    const termInv = await Invoice.create({
+      schoolId: ctx.school._id,
+      invoiceNumber: 'INV-2026-T1-0201',
+      studentId: ctx.student._id,
+      academicYearId: ctx.academicYear._id,
+      termName: 'Term 1',
+      category: 'TERM_FEE',
+      isOptional: false,
+      items: [{ name: 'Tuition', amount: 10_000 }],
+      totalAmount: 10_000,
+      amountPaid: 0,
+      balance: 10_000,
+      status: 'UNPAID',
+    });
+
+    // Seed a NEEDS_REVIEW payment and resolve it.
+    const flagged = await Payment.create({
+      schoolId: ctx.school._id,
+      receiptNumber: 'RCP-2026-0099',
+      invoiceId: termInv._id,
+      studentId: ctx.student._id,
+      amount: 10_500,
+      method: 'PAYSTACK',
+      reference: 'MPOS-REV-TEST-01',
+      status: 'NEEDS_REVIEW',
+      reviewReason: 'Overpayment of KES 500',
+      excessAmount: 500,
+    });
+
+    const resolveRes = await request(app)
+      .patch(`/api/v1/finance/payments/${flagged._id}/resolve`)
+      .set(authHeaderFor(ctx.bursar))
+      .send({ resolutionNote: 'Refunded KES 500 excess via M-Pesa' });
+    expect(resolveRes.status).toBe(200);
+    expect(resolveRes.body.data.payment.status).toBe('SUCCESS');
+    expect(resolveRes.body.data.payment.resolutionNote).toBe('Refunded KES 500 excess via M-Pesa');
+
+    // Create optional Extra Fee twice -> second call skips already-billed learners.
+    const extraPayload = {
+      title: 'Optional Museum Trip',
+      amount: 4000,
+      isOptional: true,
+      termName: 'Term 1',
+      targetType: 'STREAM',
+      targetStreamIds: [String(ctx.stream._id)],
+    };
+
+    const firstExtra = await request(app)
+      .post('/api/v1/finance/extra-fees')
+      .set(authHeaderFor(ctx.bursar))
+      .send(extraPayload);
+    expect(firstExtra.status).toBe(201);
+    expect(firstExtra.body.data.created).toBe(2);
+    expect(firstExtra.body.data.skipped).toBe(0);
+
+    const dupExtra = await request(app)
+      .post('/api/v1/finance/extra-fees')
+      .set(authHeaderFor(ctx.bursar))
+      .send(extraPayload);
+    expect(dupExtra.status).toBe(200);
+    expect(dupExtra.body.data.created).toBe(0);
+    expect(dupExtra.body.data.skipped).toBe(2);
+
+    const allowDupExtra = await request(app)
+      .post('/api/v1/finance/extra-fees')
+      .set(authHeaderFor(ctx.bursar))
+      .send({ ...extraPayload, targetType: 'STUDENTS', targetStudentIds: [String(ctx.student._id)], allowDuplicate: true });
+    expect(allowDupExtra.status).toBe(201);
+    expect(allowDupExtra.body.data.created).toBe(1);
+
+    // Mandatory vs optional KPI separation in listInvoices and dashboard overview.
+    const invRes = await request(app)
+      .get('/api/v1/finance/invoices')
+      .set(authHeaderFor(ctx.bursar));
+    expect(invRes.status).toBe(200);
+    expect(invRes.body.data.summary.totalBalance).toBe(10_000);
+    expect(invRes.body.data.summary.optionalBalance).toBe(12_000);
+
+    const dashRes = await request(app)
+      .get('/api/v1/dashboard/overview')
+      .set(authHeaderFor(ctx.bursar));
+    expect(dashRes.status).toBe(200);
+    expect(dashRes.body.data.finance.totalBalance).toBe(10_000);
+    expect(dashRes.body.data.finance.optionalBalance).toBe(12_000);
+
+    // Future paidAt rejected.
+    const futureRes = await request(app)
+      .post('/api/v1/finance/payments/manual')
+      .set(authHeaderFor(ctx.bursar))
+      .send({
+        invoiceId: String(termInv._id),
+        amount: 1000,
+        method: 'CASH',
+        reference: 'CASH-FUTURE-01',
+        paidAt: '2099-01-01T12:00:00+03:00',
+      });
+    expect(futureRes.status).toBe(400);
+
+    // BURSAR cannot toggle onlinePaymentsEnabled, SCHOOL_ADMIN can.
+    const bursarToggle = await request(app)
+      .put('/api/v1/finance/settings')
+      .set(authHeaderFor(ctx.bursar))
+      .send({
+        onlinePaymentsEnabled: true,
+        paymentAccounts: [],
+        confirmationContact: { officeName: 'Bursar' },
+      });
+    expect(bursarToggle.status).toBe(403);
+
+    const adminToggle = await request(app)
+      .put('/api/v1/finance/settings')
+      .set(authHeaderFor(ctx.admin))
+      .send({
+        onlinePaymentsEnabled: true,
+        paymentAccounts: [],
+        confirmationContact: { officeName: 'Bursar' },
+      });
+    expect(adminToggle.status).toBe(200);
+    expect(adminToggle.body.data.settings.onlinePaymentsEnabled).toBe(true);
+  });
 });

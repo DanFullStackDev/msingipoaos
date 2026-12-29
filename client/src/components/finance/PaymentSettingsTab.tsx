@@ -21,6 +21,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { ErrorAlert, SimpleSelect } from '@/components/academics/shared';
 import { financeApi, getErrorMessage } from '@/lib/api';
+import { useAuthStore } from '@/store/authStore';
 import {
   PAYMENT_ACCOUNT_TYPES,
   PAYMENT_ACCOUNT_TYPE_LABELS,
@@ -52,6 +53,9 @@ export function PaymentSettingsTab({
   settings: FinanceSettings;
   onSaved: (updated: FinanceSettings) => void;
 }) {
+  const role = useAuthStore((s) => s.user?.role);
+  const isSchoolAdmin = role === 'SCHOOL_ADMIN';
+
   const [accounts, setAccounts] = useState<PaymentAccount[]>(
     () => settings.paymentAccounts.map((a) => ({ ...a })),
   );
@@ -103,7 +107,7 @@ export function PaymentSettingsTab({
     setSaving(true);
     try {
       const payload = {
-        onlinePaymentsEnabled,
+        ...(isSchoolAdmin ? { onlinePaymentsEnabled } : {}),
         paymentAccounts: accounts.map((a) => ({
           ...(a._id ? { _id: a._id } : {}),
           type: a.type,
@@ -411,12 +415,22 @@ export function PaymentSettingsTab({
             </p>
             <p className="text-xs text-slate-600">
               Keep this disabled while running in Manual-First Bursar mode. When disabled, all “Pay via Paystack” buttons remain completely hidden from both staff and parents.
+              {!isSchoolAdmin && (
+                <span className="mt-1 block font-medium text-slate-700">
+                  Only a School Admin can enable or disable online payments.
+                </span>
+              )}
             </p>
           </div>
-          <label className="flex shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-800">
+          <label
+            className={`flex shrink-0 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-800 ${
+              isSchoolAdmin ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'
+            }`}
+          >
             <input
               type="checkbox"
               checked={onlinePaymentsEnabled}
+              disabled={!isSchoolAdmin}
               onChange={(e) => setOnlinePaymentsEnabled(e.target.checked)}
               className="size-4 rounded border-slate-300 accent-emerald-600"
             />

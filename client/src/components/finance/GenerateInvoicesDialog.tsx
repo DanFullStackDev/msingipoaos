@@ -14,15 +14,19 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ErrorAlert, FieldError, SimpleSelect } from '@/components/academics/shared';
+import { StudentSearchPicker } from '@/components/students/StudentSearchPicker';
 import { financeApi, getErrorMessage } from '@/lib/api';
+import { useAuthStore } from '@/store/authStore';
 import {
   CURRICULUM_LEVELS,
   CURRICULUM_LEVEL_LABELS,
+  SCHOOL_LEVEL_TO_CURRICULUM_LEVELS,
   TERM_NAMES,
   type AcademicYear,
   type CurriculumLevel,
   type GenerateInvoicesResult,
   type Grade,
+  type Student,
   type TermName,
 } from '@/types';
 
@@ -76,13 +80,19 @@ function GenerateInvoicesForm({
   onClose: () => void;
   onGenerated: (result: GenerateInvoicesResult, message: string) => void;
 }) {
+  const levelsOffered = useAuthStore((s) => s.school?.levelsOffered);
+  const allowedLevels: CurriculumLevel[] = levelsOffered?.length
+    ? levelsOffered.flatMap((l) => SCHOOL_LEVEL_TO_CURRICULUM_LEVELS[l])
+    : CURRICULUM_LEVELS;
+
   const [academicYearId, setAcademicYearId] = useState(
     defaultYearId ?? years.find((y) => y.isCurrent)?._id ?? years[0]?._id ?? '',
   );
   const [termName, setTermName] = useState<string>(defaultTerm ?? 'Term 1');
-  const [scope, setScope] = useState<'LEVEL' | 'GRADE'>('LEVEL');
-  const [level, setLevel] = useState<string>('LOWER_PRIMARY');
+  const [scope, setScope] = useState<'LEVEL' | 'GRADE' | 'STUDENT'>('LEVEL');
+  const [level, setLevel] = useState<string>(allowedLevels[0] ?? 'LOWER_PRIMARY');
   const [gradeId, setGradeId] = useState<string>(grades[0]?._id ?? '');
+  const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [dueDate, setDueDate] = useState('');
   const [includeOptional, setIncludeOptional] = useState(false);
   const [errors, setErrors] = useState<{ academicYearId?: string; scope?: string }>({});
@@ -97,6 +107,7 @@ function GenerateInvoicesForm({
     if (!academicYearId) next.academicYearId = 'Select an academic year';
     if (scope === 'LEVEL' && !level) next.scope = 'Select a CBE level';
     if (scope === 'GRADE' && !gradeId) next.scope = 'Select a grade';
+    if (scope === 'STUDENT' && !selectedStudent) next.scope = 'Search and select a learner';
     setErrors(next);
     if (Object.keys(next).length) return;
 
@@ -105,7 +116,11 @@ function GenerateInvoicesForm({
       const res = await financeApi.generateInvoices({
         academicYearId,
         termName: termName as TermName,
-        ...(scope === 'LEVEL' ? { level: level as CurriculumLevel } : { gradeId }),
+        ...(scope === 'LEVEL'
+          ? { level: level as CurriculumLevel }
+          : scope === 'GRADE'
+            ? { gradeId }
+            : { studentId: selectedStudent!._id }),
         includeOptionalItems: includeOptional,
         dueDate: dueDate || undefined,
       });
@@ -156,28 +171,48 @@ function GenerateInvoicesForm({
 
         <div className="space-y-2">
           <Label>Invoice scope</Label>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
-              onClick={() => setScope('LEVEL')}
-              className={`h-10 rounded-lg border text-sm font-medium transition-colors ${
+              onClick={() => {
+                setScope('LEVEL');
+                setErrors((prev) => ({ ...prev, scope: undefined }));
+              }}
+              className={`h-10 rounded-lg border text-xs font-medium transition-colors sm:text-sm ${
                 scope === 'LEVEL'
                   ? 'border-[#0F172A] bg-[#0F172A] text-white'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
             >
-              By CBE Level
+              By Level
             </button>
             <button
               type="button"
-              onClick={() => setScope('GRADE')}
-              className={`h-10 rounded-lg border text-sm font-medium transition-colors ${
+              onClick={() => {
+                setScope('GRADE');
+                setErrors((prev) => ({ ...prev, scope: undefined }));
+              }}
+              className={`h-10 rounded-lg border text-xs font-medium transition-colors sm:text-sm ${
                 scope === 'GRADE'
                   ? 'border-[#0F172A] bg-[#0F172A] text-white'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
             >
               Single Grade
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setScope('STUDENT');
+                setErrors((prev) => ({ ...prev, scope: undefined }));
+              }}
+              className={`h-10 rounded-lg border text-xs font-medium transition-colors sm:text-sm ${
+                scope === 'STUDENT'
+                  ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              Single Learner
             </button>
           </div>
         </div>
@@ -189,11 +224,11 @@ function GenerateInvoicesForm({
               id="gen-level"
               value={level}
               onValueChange={setLevel}
-              options={CURRICULUM_LEVELS.map((l) => ({ value: l, label: CURRICULUM_LEVEL_LABELS[l] }))}
+              options={allowedLevels.map((l) => ({ value: l, label: CURRICULUM_LEVEL_LABELS[l] }))}
             />
             <FieldError message={errors.scope} />
           </div>
-        ) : (
+        ) : scope === 'GRADE' ? (
           <div className="space-y-1.5">
             <Label htmlFor="gen-grade">Grade</Label>
             <SimpleSelect
@@ -202,6 +237,20 @@ function GenerateInvoicesForm({
               onValueChange={setGradeId}
               placeholder="Select grade"
               options={grades.map((g) => ({ value: g._id, label: g.name }))}
+            />
+            <FieldError message={errors.scope} />
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            <Label htmlFor="gen-student">Learner (Mid-Term Admission)</Label>
+            <StudentSearchPicker
+              id="gen-student"
+              value={selectedStudent}
+              onSelect={(s) => {
+                setSelectedStudent(s);
+                setErrors((prev) => ({ ...prev, scope: undefined }));
+              }}
+              placeholder="Search learner by name, adm no, or UPI…"
             />
             <FieldError message={errors.scope} />
           </div>

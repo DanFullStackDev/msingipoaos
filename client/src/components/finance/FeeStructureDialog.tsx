@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Loader2, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Loader2, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -16,11 +16,13 @@ import { Label } from '@/components/ui/label';
 import { ErrorAlert, FieldError, SimpleSelect } from '@/components/academics/shared';
 import { financeApi, getErrorMessage } from '@/lib/api';
 import { formatKes } from '@/lib/format';
+import { useAuthStore } from '@/store/authStore';
 import {
   CURRICULUM_LEVELS,
   CURRICULUM_LEVEL_LABELS,
   FEE_BOARDING_LABELS,
   FEE_BOARDING_SCOPES,
+  SCHOOL_LEVEL_TO_CURRICULUM_LEVELS,
   TERM_NAMES,
   type AcademicYear,
   type CurriculumLevel,
@@ -94,11 +96,16 @@ function FeeStructureForm({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const levelsOffered = useAuthStore((s) => s.school?.levelsOffered);
+  const allowedLevels: CurriculumLevel[] = levelsOffered?.length
+    ? levelsOffered.flatMap((l) => SCHOOL_LEVEL_TO_CURRICULUM_LEVELS[l])
+    : CURRICULUM_LEVELS;
+
   const [academicYearId, setAcademicYearId] = useState(
     feeStructure?.academicYearId?._id ?? defaultYearId ?? years.find((y) => y.isCurrent)?._id ?? years[0]?._id ?? '',
   );
   const [termName, setTermName] = useState<string>(feeStructure?.termName ?? defaultTerm ?? 'Term 1');
-  const [level, setLevel] = useState<string>(feeStructure?.level ?? 'LOWER_PRIMARY');
+  const [level, setLevel] = useState<string>(feeStructure?.level ?? allowedLevels[0] ?? 'LOWER_PRIMARY');
   const [gradeId, setGradeId] = useState<string>(feeStructure?.gradeId?._id ?? NONE);
   const [boardingStatus, setBoardingStatus] = useState<string>(feeStructure?.boardingStatus ?? 'ALL');
 
@@ -210,6 +217,15 @@ function FeeStructureForm({
       <form onSubmit={onSubmit} className="space-y-4" noValidate>
         <ErrorAlert message={serverError} />
 
+        {feeStructure && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
+            <span>
+              Changes apply only to future generated invoices; existing invoices keep their original amounts.
+            </span>
+          </div>
+        )}
+
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label htmlFor="fs-year">Academic Year</Label>
@@ -244,7 +260,7 @@ function FeeStructureForm({
               value={level}
               onValueChange={handleLevelChange}
               disabled={!!feeStructure}
-              options={CURRICULUM_LEVELS.map((l) => ({ value: l, label: CURRICULUM_LEVEL_LABELS[l] }))}
+              options={allowedLevels.map((l) => ({ value: l, label: CURRICULUM_LEVEL_LABELS[l] }))}
             />
           </div>
 

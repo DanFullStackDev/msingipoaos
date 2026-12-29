@@ -17,6 +17,8 @@ import type {
   BulkCreateStreamsResult,
   BulkUpsertAssessmentsPayload,
   BulkUpsertAttendancePayload,
+  CloneFeeStructuresPayload,
+  CloneFeeStructuresResult,
   CreateAnnouncementPayload,
   CreateAssignmentPayload,
   CreateExtraFeePayload,
@@ -36,6 +38,7 @@ import type {
   Invoice,
   InvoiceCategory,
   InvoiceStatus,
+  LearnerStatementResponse,
   LearningArea,
   LoginResponse,
   ManualPaymentPayload,
@@ -45,6 +48,7 @@ import type {
   PaginatedStudents,
   ParentAttendanceSummaryResponse,
   ParentOption,
+  ParentPortalResponse,
   ParentReportCardsResponse,
   Payment,
   PaymentMethod,
@@ -321,13 +325,57 @@ export const studentsApi = {
     (await api.post<ApiEnvelope<PromoteStudentsResult> & { message: string }>('/students/promote', payload)).data,
 };
 
+async function downloadCsvBlob(
+  url: string,
+  params: Record<string, unknown>,
+  fallbackFilename: string,
+): Promise<{ blob: Blob; filename: string }> {
+  try {
+    const res = await api.get<Blob>(url, { params, responseType: 'blob' });
+    const disposition = String(res.headers['content-disposition'] ?? '');
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename = match?.[1] ?? fallbackFilename;
+    return { blob: res.data, filename };
+  } catch (err) {
+    if (axios.isAxiosError(err) && typeof Blob !== 'undefined' && err.response?.data instanceof Blob) {
+      const text = await err.response.data.text().catch(() => '');
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as { message?: string };
+          if (parsed?.message) throw new Error(parsed.message);
+        } catch (parseErr) {
+          if (parseErr instanceof Error && !(parseErr instanceof SyntaxError)) {
+            throw parseErr;
+          }
+        }
+      }
+    }
+    throw err;
+  }
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+}
+
 // ---- Finance & Paystack (Sprint 4 + Manual-First Upgrade)
 
 export const financeApi = {
   // Settings (payment accounts, confirmation contact, onlinePaymentsEnabled)
   getSettings: async () =>
     (await api.get<ApiEnvelope<{ settings: FinanceSettings }>>('/finance/settings')).data.data.settings,
-  updateSettings: async (payload: Omit<FinanceSettings, '_id' | 'schoolId' | 'createdAt' | 'updatedAt'>) =>
+  updateSettings: async (
+    payload: Omit<FinanceSettings, '_id' | 'schoolId' | 'createdAt' | 'updatedAt' | 'onlinePaymentsEnabled'> & {
+      onlinePaymentsEnabled?: boolean;
+    },
+  ) =>
     (await api.put<ApiEnvelope<{ settings: FinanceSettings }> & { message: string }>('/finance/settings', payload))
       .data,
 
@@ -338,6 +386,9 @@ export const financeApi = {
   createFeeStructure: async (payload: CreateFeeStructurePayload) =>
     (await api.post<ApiEnvelope<{ feeStructure: FeeStructure }>>('/finance/fee-structures', payload)).data.data
       .feeStructure,
+  cloneFeeStructures: async (payload: CloneFeeStructuresPayload) =>
+    (await api.post<ApiEnvelope<CloneFeeStructuresResult> & { message: string }>('/finance/fee-structures/clone', payload))
+      .data,
   updateFeeStructure: async (id: string, payload: UpdateFeeStructurePayload) =>
     (await api.patch<ApiEnvelope<{ feeStructure: FeeStructure }>>(`/finance/fee-structures/${id}`, payload)).data
       .data.feeStructure,
@@ -369,6 +420,16 @@ export const financeApi = {
       '/finance/payments/manual',
       payload,
     )).data,
+  reversePayment: async (id: string, reason: string) =>
+    (await api.post<ApiEnvelope<{ payment: Payment; invoice: Invoice }> & { message: string }>(
+      `/finance/payments/${id}/reverse`,
+      { reason },
+    )).data,
+  resolvePayment: async (id: string, resolutionNote: string) =>
+    (await api.patch<ApiEnvelope<{ payment: Payment }> & { message: string }>(
+      `/finance/payments/${id}/resolve`,
+      { resolutionNote },
+    )).data,
   initializePaystack: async (payload: { invoiceId: string; amount: number; email?: string }) =>
     (await api.post<ApiEnvelope<PaystackInitResponse>>('/finance/payments/paystack/initialize', payload)).data.data,
   verifyPaystack: async (reference: string) =>
@@ -384,6 +445,24 @@ export const financeApi = {
     studentId?: string;
     search?: string;
   }) => (await api.get<ApiEnvelope<PaginatedPayments>>('/finance/payments', { params })).data.data,
+
+  // Statements, parent portal & CSV exports
+  getStatement: async (studentId: string) =>
+    (await api.get<ApiEnvelope<LearnerStatementResponse>>(`/finance/statement/${studentId}`)).data.data,
+  getParentPortal: async () =>
+    (await api.get<ApiEnvelope<ParentPortalResponse>>('/finance/parent-portal')).data.data,
+  downloadPaymentsCsv: async (params?: {
+    from?: string;
+    to?: string;
+    method?: PaymentMethod;
+    status?: PaymentStatus;
+  }) => downloadCsvBlob('/finance/export/payments', params ?? {}, 'Payments-Ledger.csv'),
+  downloadArrearsCsv: async (params?: {
+    academicYearId?: string;
+    termName?: TermName;
+    gradeId?: string;
+    includeOptional?: boolean;
+  }) => downloadCsvBlob('/finance/export/arrears', params ?? {}, 'Fee-Arrears.csv'),
 };
 
 // ---- CBE Assessments, Report Cards & Portfolios (Sprint 5)
@@ -456,30 +535,7 @@ export const assessmentsApi = {
     termName: TermName;
     gradeId: string;
     streamId?: string;
-  }) => {
-    try {
-      const res = await api.get<Blob>('/assessments/export/knec', { params, responseType: 'blob' });
-      const disposition = String(res.headers['content-disposition'] ?? '');
-      const match = disposition.match(/filename="?([^"]+)"?/i);
-      const filename = match?.[1] ?? `KNEC-CBA-${params.termName.replace(/\s+/g, '_')}.csv`;
-      return { blob: res.data, filename };
-    } catch (err) {
-      if (axios.isAxiosError(err) && typeof Blob !== 'undefined' && err.response?.data instanceof Blob) {
-        const text = await err.response.data.text().catch(() => '');
-        if (text) {
-          try {
-            const parsed = JSON.parse(text) as { message?: string };
-            if (parsed?.message) throw new Error(parsed.message);
-          } catch (parseErr) {
-            if (parseErr instanceof Error && !(parseErr instanceof SyntaxError)) {
-              throw parseErr;
-            }
-          }
-        }
-      }
-      throw err;
-    }
-  },
+  }) => downloadCsvBlob('/assessments/export/knec', params, `KNEC-CBA-${params.termName.replace(/\s+/g, '_')}.csv`),
 
   listPortfolios: async (params?: {
     studentId?: string;

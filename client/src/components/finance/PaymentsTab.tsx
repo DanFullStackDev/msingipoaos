@@ -1,7 +1,20 @@
 'use client';
 
 import { useCallback, useState } from 'react';
-import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Printer, ReceiptText, Search, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Banknote,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Loader2,
+  Printer,
+  ReceiptText,
+  RotateCcw,
+  Search,
+  X,
+} from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -14,9 +27,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { ErrorAlert, SimpleSelect } from '@/components/academics/shared';
+import { ConfirmDialog, ErrorAlert, SimpleSelect } from '@/components/academics/shared';
 import { useAsync } from '@/hooks/useAsync';
-import { financeApi } from '@/lib/api';
+import { financeApi, getErrorMessage, triggerBlobDownload } from '@/lib/api';
 import { formatDateTime, formatKes } from '@/lib/format';
 import {
   PAYMENT_METHODS,
@@ -34,15 +47,29 @@ const STATUS_BADGE: Record<PaymentStatus, string> = {
   PENDING: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200',
   NEEDS_REVIEW: 'bg-orange-50 text-orange-800 ring-1 ring-orange-300',
   FAILED: 'bg-red-50 text-red-700 ring-1 ring-red-200',
+  REVERSED: 'bg-slate-100 text-slate-600 ring-1 ring-slate-300',
 };
 
-export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
+export function PaymentsTab({
+  refreshToken = 0,
+  onMutated,
+  onQuickPay,
+}: {
+  refreshToken?: number;
+  onMutated?: () => void;
+  onQuickPay?: () => void;
+}) {
   const [searchInput, setSearchInput] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
   const [methodFilter, setMethodFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [page, setPage] = useState(1);
   const [receipt, setReceipt] = useState<Payment | null>(null);
+  const [reverseTarget, setReverseTarget] = useState<Payment | null>(null);
+  const [resolveTarget, setResolveTarget] = useState<Payment | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const fetcher = useCallback(() => {
     void refreshToken;
@@ -55,7 +82,7 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
     });
   }, [page, methodFilter, statusFilter, appliedSearch, refreshToken]);
 
-  const { data, loading, error } = useAsync(fetcher);
+  const { data, loading, error, reload } = useAsync(fetcher);
   const payments = data?.payments ?? [];
   const pagination = data?.pagination ?? { page: 1, limit: 25, total: 0, totalPages: 1 };
   const hasFilters = Boolean(appliedSearch || methodFilter !== 'ALL' || statusFilter !== 'ALL');
@@ -66,8 +93,47 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
     setPage(1);
   }
 
+  async function handleExportPayments() {
+    setExportError(null);
+    setExporting(true);
+    try {
+      const { blob, filename } = await financeApi.downloadPaymentsCsv({
+        method: methodFilter === 'ALL' ? undefined : (methodFilter as PaymentMethod),
+        status: statusFilter === 'ALL' ? undefined : (statusFilter as PaymentStatus),
+      });
+      triggerBlobDownload(blob, filename);
+    } catch (err) {
+      setExportError(getErrorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-sm text-slate-500">
+          {pagination.total} payment{pagination.total === 1 ? '' : 's'}
+          {hasFilters ? ' matching filters' : ' in the immutable ledger'}.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            className="h-10 font-medium"
+            disabled={exporting}
+            onClick={() => void handleExportPayments()}
+          >
+            {exporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+            Export Payments CSV
+          </Button>
+          {onQuickPay && (
+            <Button className="h-10 font-semibold" onClick={onQuickPay}>
+              <Banknote className="size-4" /> + Record Payment
+            </Button>
+          )}
+        </div>
+      </div>
+
       <Card className="bg-white p-3">
         <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
           <form onSubmit={handleSearchSubmit} className="flex flex-1 gap-2">
@@ -76,7 +142,7 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
               <Input
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Search receipt number or reference…"
+                placeholder="Search receipt, reference, learner name, or adm no…"
                 className="h-10 pl-9"
               />
             </div>
@@ -149,7 +215,19 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
         </div>
       </Card>
 
-      <ErrorAlert message={error} />
+      {notice && (
+        <div className="flex items-start justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
+            <span>{notice}</span>
+          </div>
+          <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)}>
+            <X className="size-4 text-emerald-700" />
+          </button>
+        </div>
+      )}
+
+      <ErrorAlert message={error ?? exportError} />
 
       <Card className="overflow-hidden bg-white p-0">
         {loading && !data ? (
@@ -187,7 +265,16 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
                       .join(' ')
                   : 'Learner';
                 return (
-                  <TableRow key={p._id} className={p.status === 'NEEDS_REVIEW' ? 'bg-orange-50/40' : undefined}>
+                  <TableRow
+                    key={p._id}
+                    className={
+                      p.status === 'NEEDS_REVIEW'
+                        ? 'bg-orange-50/40'
+                        : p.status === 'REVERSED'
+                          ? 'bg-slate-50/70 opacity-80'
+                          : undefined
+                    }
+                  >
                     <TableCell className="font-mono text-xs font-medium text-slate-800">
                       {p.receiptNumber}
                     </TableCell>
@@ -215,7 +302,9 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
                       {p.reference}
                     </TableCell>
                     <TableCell className="text-right font-semibold text-slate-900">
-                      <div>{formatKes(p.amount)}</div>
+                      <div className={p.status === 'REVERSED' ? 'line-through text-slate-400' : undefined}>
+                        {formatKes(p.amount)}
+                      </div>
                       {typeof p.excessAmount === 'number' && p.excessAmount > 0 && (
                         <div className="text-[11px] font-medium text-orange-700">
                           Excess: {formatKes(p.excessAmount)}
@@ -225,6 +314,7 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
                     <TableCell>
                       <Badge className={STATUS_BADGE[p.status]}>
                         {p.status === 'NEEDS_REVIEW' && <AlertTriangle className="size-3" />}
+                        {p.status === 'REVERSED' && <RotateCcw className="size-3" />}
                         {PAYMENT_STATUS_LABELS[p.status]}
                       </Badge>
                       {p.reviewReason && (
@@ -232,11 +322,43 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
                           {p.reviewReason}
                         </p>
                       )}
+                      {p.reversalReason && (
+                        <p className="mt-1 max-w-56 text-[11px] leading-snug text-slate-600">
+                          Reversed: {p.reversalReason}
+                        </p>
+                      )}
+                      {p.resolutionNote && (
+                        <p className="mt-1 max-w-56 text-[11px] leading-snug text-emerald-700">
+                          Resolved: {p.resolutionNote}
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button variant="outline" size="sm" className="h-8 gap-1" onClick={() => setReceipt(p)}>
-                        <Printer className="size-3.5" /> Receipt
-                      </Button>
+                      <div className="inline-flex items-center gap-1">
+                        {p.status === 'NEEDS_REVIEW' && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-8 gap-1 border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+                            onClick={() => setResolveTarget(p)}
+                          >
+                            <CheckCircle2 className="size-3.5" /> Resolve
+                          </Button>
+                        )}
+                        {p.status === 'SUCCESS' && p.method !== 'PAYSTACK' && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-8 gap-1 border-red-200 text-red-700 hover:bg-red-50"
+                            onClick={() => setReverseTarget(p)}
+                          >
+                            <RotateCcw className="size-3.5" /> Reverse
+                          </Button>
+                        )}
+                        <Button variant="outline" size="sm" className="h-8 gap-1" onClick={() => setReceipt(p)}>
+                          <Printer className="size-3.5" /> Receipt
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 );
@@ -277,6 +399,39 @@ export function PaymentsTab({ refreshToken = 0 }: { refreshToken?: number }) {
         open={!!receipt}
         onOpenChange={(open) => !open && setReceipt(null)}
         payment={receipt}
+      />
+
+      <ConfirmDialog
+        open={!!reverseTarget}
+        onOpenChange={(open) => !open && setReverseTarget(null)}
+        title={`Reverse payment ${reverseTarget?.receiptNumber ?? ''}?`}
+        description="The receipt stays permanently in the audit ledger as REVERSED, the invoice balance is restored, and the reference code can be re-recorded on the right learner."
+        confirmLabel="Reverse Payment"
+        reasonLabel="Reversal reason"
+        reasonPlaceholder="e.g. Recorded under wrong sibling; re-entering against Adm 204"
+        onConfirm={async (reason) => {
+          const res = await financeApi.reversePayment(reverseTarget!._id, reason ?? '');
+          setNotice(res.message);
+          reload();
+          onMutated?.();
+        }}
+      />
+
+      <ConfirmDialog
+        open={!!resolveTarget}
+        onOpenChange={(open) => !open && setResolveTarget(null)}
+        title={`Resolve review for ${resolveTarget?.receiptNumber ?? ''}?`}
+        description="Confirm that this flagged payment has been reconciled by the Bursar and mark it as SUCCESS."
+        confirmLabel="Mark Resolved"
+        confirmVariant="default"
+        reasonLabel="Resolution note"
+        reasonPlaceholder="e.g. Excess KES 500 refunded to parent via M-Pesa ref..."
+        onConfirm={async (note) => {
+          const res = await financeApi.resolvePayment(resolveTarget!._id, note ?? '');
+          setNotice(res.message);
+          reload();
+          onMutated?.();
+        }}
       />
     </div>
   );

@@ -85,5 +85,7 @@ invoiceSchema.index(
 );
 invoiceSchema.index({ schoolId: 1, academicYearId: 1, termName: 1, status: 1 });
 invoiceSchema.index({ schoolId: 1, category: 1, status: 1, createdAt: -1 });
+invoiceSchema.index({ schoolId: 1, studentId: 1, createdAt: -1 });
+invoiceSchema.index({ schoolId: 1, academicYearId: 1, termName: 1, isOptional: 1, status: 1 });
 
 export const Invoice = model<IInvoice>('Invoice', invoiceSchema);
