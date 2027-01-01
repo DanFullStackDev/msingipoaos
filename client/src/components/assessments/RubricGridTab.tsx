@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, ClipboardCheck, Loader2, Lock, Save, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CheckCircle2, ClipboardCheck, Loader2, Lock, Save, Wand2, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -18,6 +18,7 @@ import {
 import { ConfirmDialog, ErrorAlert, SimpleSelect } from '@/components/academics/shared';
 import { useAsync } from '@/hooks/useAsync';
 import { assessmentsApi, getErrorMessage, staffApi } from '@/lib/api';
+import { scoreToCbeRubric } from '@/lib/cbeRemarks';
 import {
   ASSESSMENT_TYPES,
   ASSESSMENT_TYPE_LABELS,
@@ -38,6 +39,7 @@ import {
 import { RUBRIC_PILL_ACTIVE, RUBRIC_PILL_IDLE } from './rubricStyles';
 
 const GENERAL_STRAND = '__GENERAL__';
+const GENERAL_SUBSTRAND = '__GENERAL_SUB__';
 
 interface DraftRow {
   rubric: CbeRubric | '';
@@ -48,10 +50,12 @@ interface DraftRow {
 
 function GridTable({
   grid,
+  subStrandName,
   onSaved,
   onDirtyChange,
 }: {
   grid: AssessmentGridResponse;
+  subStrandName?: string;
   onSaved: (message: string) => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
@@ -70,11 +74,16 @@ function GridTable({
     }
     return init;
   });
+  const [autoRubric, setAutoRubric] = useState(() =>
+    ['SBA', 'PRACTICAL', 'SUMMATIVE'].includes(grid.meta.assessmentType),
+  );
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const scoreInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const lockedIds = new Set(grid.rows.filter((r) => r.isPublished).map((r) => r.student._id));
   const lockedCount = lockedIds.size;
+  const unlockedRowIds = grid.rows.filter((r) => !lockedIds.has(r.student._id)).map((r) => r.student._id);
 
   const dirtyRows = grid.rows
     .filter((r) => !lockedIds.has(r.student._id))
@@ -83,6 +92,10 @@ function GridTable({
 
   const missingRubricDirty = grid.rows.filter(
     (r) => !lockedIds.has(r.student._id) && drafts[r.student._id]?.dirty && !drafts[r.student._id]?.rubric,
+  ).length;
+
+  const unmarkedUnlockedCount = grid.rows.filter(
+    (r) => !lockedIds.has(r.student._id) && !(drafts[r.student._id]?.rubric),
   ).length;
 
   const anyDirty = grid.rows.some(
@@ -105,6 +118,46 @@ function GridTable({
       ...prev,
       [studentId]: { ...prev[studentId], ...patch, dirty: true },
     }));
+    onDirtyChange(true);
+  };
+
+  const handleScoreChange = (studentId: string, raw: string) => {
+    if (lockedIds.has(studentId)) return;
+    const patch: Partial<Omit<DraftRow, 'dirty'>> = { scorePercentage: raw };
+    if (autoRubric && raw.trim() !== '') {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 0 && n <= 100) {
+        patch.rubric = scoreToCbeRubric(n);
+      }
+    }
+    updateRow(studentId, patch);
+  };
+
+  const handleScoreKeyDown = (studentId: string, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter' && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const idx = unlockedRowIds.indexOf(studentId);
+    if (idx === -1) return;
+    const nextIdx = e.key === 'ArrowUp' ? idx - 1 : idx + 1;
+    const nextId = unlockedRowIds[nextIdx];
+    if (nextId) {
+      scoreInputRefs.current[nextId]?.focus();
+      scoreInputRefs.current[nextId]?.select();
+    }
+  };
+
+  const handleFillUnmarkedMe = () => {
+    if (unmarkedUnlockedCount === 0) return;
+    setDrafts((prev) => {
+      const next = { ...prev };
+      for (const sid of unlockedRowIds) {
+        const curr = next[sid] ?? { rubric: '', scorePercentage: '', teacherRemark: '', dirty: false };
+        if (!curr.rubric) {
+          next[sid] = { ...curr, rubric: 'ME', dirty: true };
+        }
+      }
+      return next;
+    });
     onDirtyChange(true);
   };
 
@@ -149,6 +202,7 @@ function GridTable({
         learningAreaId: grid.meta.learningArea._id,
         assessmentType: grid.meta.assessmentType,
         strandName: grid.meta.strandName,
+        subStrandName: subStrandName || undefined,
         entries,
       });
       setDrafts((prev) => {
@@ -181,117 +235,236 @@ function GridTable({
         </div>
       )}
 
+      {/* Quick Entry Toolbar */}
+      {grid.rows.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs">
+          <label className="flex cursor-pointer items-center gap-2 text-slate-700">
+            <input
+              type="checkbox"
+              checked={autoRubric}
+              onChange={(e) => setAutoRubric(e.target.checked)}
+              className="size-4 rounded border-slate-300 accent-emerald-600"
+            />
+            <span className="font-medium">Auto-rubric from Score %</span>
+            <span className="hidden text-slate-400 sm:inline">(80+ EE · 50–79 ME · 30–49 AE · 0–29 BE)</span>
+          </label>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1.5 text-xs"
+            disabled={unmarkedUnlockedCount === 0}
+            onClick={handleFillUnmarkedMe}
+          >
+            <Wand2 className="size-3.5 text-primary" />
+            Fill Unmarked → ME {unmarkedUnlockedCount > 0 ? `(${unmarkedUnlockedCount})` : ''}
+          </Button>
+        </div>
+      )}
+
       <ErrorAlert message={saveError} />
 
-      <Card className="overflow-hidden bg-white p-0">
-        {grid.rows.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 py-16 text-center">
-            <ClipboardCheck className="size-8 text-slate-300" />
-            <p className="font-medium text-slate-900">No active or assessed learners in this stream</p>
-            <p className="text-sm text-slate-500">
-              Admit learners into {grid.meta.grade.name} {grid.meta.stream.name} first.
-            </p>
+      {grid.rows.length === 0 ? (
+        <Card className="items-center gap-2 bg-white py-16 text-center">
+          <ClipboardCheck className="size-8 text-slate-300" />
+          <p className="font-medium text-slate-900">No active or assessed learners in this stream</p>
+          <p className="text-sm text-slate-500">
+            Admit learners into {grid.meta.grade.name} {grid.meta.stream.name} first.
+          </p>
+        </Card>
+      ) : (
+        <>
+          {/* Mobile stacked learner cards (< md) */}
+          <div className="space-y-3 md:hidden">
+            {grid.rows.map(({ student, isPublished }) => {
+              const locked = Boolean(isPublished);
+              const draft = drafts[student._id] ?? {
+                rubric: '',
+                scorePercentage: '',
+                teacherRemark: '',
+                dirty: false,
+              };
+              const name = [student.firstName, student.middleName, student.lastName]
+                .filter(Boolean)
+                .join(' ');
+
+              return (
+                <Card
+                  key={student._id}
+                  className={`space-y-3 p-4 ${
+                    locked
+                      ? 'border-slate-200 bg-slate-50 opacity-85'
+                      : draft.dirty
+                        ? 'border-emerald-300 bg-emerald-50/30'
+                        : 'bg-white'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900">{name}</p>
+                      <p className="font-mono text-[11px] text-slate-500">
+                        {student.admissionNumber}
+                        {student.upi ? ` · UPI: ${student.upi}` : ''}
+                      </p>
+                    </div>
+                    {locked && (
+                      <Badge className="shrink-0 gap-1 bg-amber-50 px-1.5 py-0 text-[10px] text-amber-800 ring-1 ring-amber-200">
+                        <Lock className="size-2.5" /> Locked
+                      </Badge>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-2">
+                    {CBE_RUBRICS.map((code) => {
+                      const active = draft.rubric === code;
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          disabled={locked}
+                          onClick={() => updateRow(student._id, { rubric: code })}
+                          className={`h-10 rounded-md border text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                            active ? RUBRIC_PILL_ACTIVE[code] : RUBRIC_PILL_IDLE[code]
+                          }`}
+                        >
+                          {code}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-[100px_1fr] gap-2">
+                    <Input
+                      type="number"
+                      inputMode="decimal"
+                      min={0}
+                      max={100}
+                      disabled={locked}
+                      value={draft.scorePercentage}
+                      onChange={(e) => handleScoreChange(student._id, e.target.value)}
+                      placeholder="Score %"
+                      className="h-9 bg-white"
+                    />
+                    <Input
+                      disabled={locked}
+                      value={draft.teacherRemark}
+                      onChange={(e) => updateRow(student._id, { teacherRemark: e.target.value })}
+                      placeholder={locked ? 'Locked (published)' : 'Observation…'}
+                      className="h-9 bg-white"
+                    />
+                  </div>
+                </Card>
+              );
+            })}
           </div>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Adm No</TableHead>
-                <TableHead>Learner</TableHead>
-                <TableHead>CBE Rubric (EE / ME / AE / BE)</TableHead>
-                <TableHead className="w-28">Score (%)</TableHead>
-                <TableHead className="min-w-52">Teacher Remark</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {grid.rows.map(({ student, isPublished }) => {
-                const locked = Boolean(isPublished);
-                const draft = drafts[student._id] ?? {
-                  rubric: '',
-                  scorePercentage: '',
-                  teacherRemark: '',
-                  dirty: false,
-                };
-                const name = [student.firstName, student.middleName, student.lastName]
-                  .filter(Boolean)
-                  .join(' ');
-                return (
-                  <TableRow
-                    key={student._id}
-                    className={
-                      locked
-                        ? 'bg-slate-50/80 opacity-85'
-                        : draft.dirty
-                          ? 'bg-emerald-50/30'
-                          : ''
-                    }
-                  >
-                    <TableCell className="font-mono text-xs font-medium text-slate-700">
-                      {student.admissionNumber}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-medium text-slate-900">{name}</span>
-                        {locked && (
-                          <Badge className="gap-1 bg-amber-50 px-1.5 py-0 text-[10px] text-amber-800 ring-1 ring-amber-200">
-                            <Lock className="size-2.5" /> Published · Locked
-                          </Badge>
+
+          {/* Desktop spreadsheet table (>= md) */}
+          <Card className="hidden overflow-hidden bg-white p-0 md:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Adm No</TableHead>
+                  <TableHead>Learner</TableHead>
+                  <TableHead>CBE Rubric (EE / ME / AE / BE)</TableHead>
+                  <TableHead className="w-28">Score (%)</TableHead>
+                  <TableHead className="min-w-52">Teacher Remark</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {grid.rows.map(({ student, isPublished }) => {
+                  const locked = Boolean(isPublished);
+                  const draft = drafts[student._id] ?? {
+                    rubric: '',
+                    scorePercentage: '',
+                    teacherRemark: '',
+                    dirty: false,
+                  };
+                  const name = [student.firstName, student.middleName, student.lastName]
+                    .filter(Boolean)
+                    .join(' ');
+                  return (
+                    <TableRow
+                      key={student._id}
+                      className={
+                        locked
+                          ? 'bg-slate-50/80 opacity-85'
+                          : draft.dirty
+                            ? 'bg-emerald-50/30'
+                            : ''
+                      }
+                    >
+                      <TableCell className="font-mono text-xs font-medium text-slate-700">
+                        {student.admissionNumber}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-slate-900">{name}</span>
+                          {locked && (
+                            <Badge className="gap-1 bg-amber-50 px-1.5 py-0 text-[10px] text-amber-800 ring-1 ring-amber-200">
+                              <Lock className="size-2.5" /> Published · Locked
+                            </Badge>
+                          )}
+                        </div>
+                        {student.upi && (
+                          <div className="font-mono text-[11px] text-slate-500">UPI: {student.upi}</div>
                         )}
-                      </div>
-                      {student.upi && (
-                        <div className="font-mono text-[11px] text-slate-500">UPI: {student.upi}</div>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-1.5">
-                        {CBE_RUBRICS.map((code) => {
-                          const active = draft.rubric === code;
-                          return (
-                            <button
-                              key={code}
-                              type="button"
-                              disabled={locked}
-                              title={locked ? 'Published report card — locked' : RUBRIC_LABELS[code]}
-                              onClick={() => updateRow(student._id, { rubric: code })}
-                              className={`h-9 w-11 rounded-md border text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                                active ? RUBRIC_PILL_ACTIVE[code] : RUBRIC_PILL_IDLE[code]
-                              }`}
-                            >
-                              {code}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Input
-                        type="number"
-                        inputMode="decimal"
-                        min={0}
-                        max={100}
-                        disabled={locked}
-                        value={draft.scorePercentage}
-                        onChange={(e) => updateRow(student._id, { scorePercentage: e.target.value })}
-                        placeholder="0–100"
-                        className="h-9"
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <Input
-                        disabled={locked}
-                        value={draft.teacherRemark}
-                        onChange={(e) => updateRow(student._id, { teacherRemark: e.target.value })}
-                        placeholder={locked ? 'Locked (published)' : 'Short observation…'}
-                        className="h-9"
-                      />
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        )}
-      </Card>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center gap-1.5">
+                          {CBE_RUBRICS.map((code) => {
+                            const active = draft.rubric === code;
+                            return (
+                              <button
+                                key={code}
+                                type="button"
+                                disabled={locked}
+                                title={locked ? 'Published report card — locked' : RUBRIC_LABELS[code]}
+                                onClick={() => updateRow(student._id, { rubric: code })}
+                                className={`h-9 w-11 rounded-md border text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                                  active ? RUBRIC_PILL_ACTIVE[code] : RUBRIC_PILL_IDLE[code]
+                                }`}
+                              >
+                                {code}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          ref={(el) => {
+                            scoreInputRefs.current[student._id] = el;
+                          }}
+                          type="number"
+                          inputMode="decimal"
+                          min={0}
+                          max={100}
+                          disabled={locked}
+                          value={draft.scorePercentage}
+                          onChange={(e) => handleScoreChange(student._id, e.target.value)}
+                          onKeyDown={(e) => handleScoreKeyDown(student._id, e)}
+                          placeholder="0–100"
+                          className="h-9"
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          disabled={locked}
+                          value={draft.teacherRemark}
+                          onChange={(e) => updateRow(student._id, { teacherRemark: e.target.value })}
+                          placeholder={locked ? 'Locked (published)' : 'Short observation…'}
+                          className="h-9"
+                        />
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </Card>
+        </>
+      )}
 
       {/* Sticky Save Bar */}
       <div className="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white/95 px-4 py-3 shadow-lg backdrop-blur">
@@ -350,6 +523,7 @@ export function RubricGridTab({
   const [learningAreaId, setLearningAreaId] = useState('');
   const [assessmentType, setAssessmentType] = useState<string>('FORMATIVE');
   const [strandChoice, setStrandChoice] = useState<string>(GENERAL_STRAND);
+  const [subStrandChoice, setSubStrandChoice] = useState<string>(GENERAL_SUBSTRAND);
   const [notice, setNotice] = useState<string | null>(null);
   const [hasDirtyRows, setHasDirtyRows] = useState(false);
   const [pendingAction, setPendingAction] = useState<{ run: () => void } | null>(null);
@@ -357,7 +531,6 @@ export function RubricGridTab({
   const isAdminOrDeputy = role === 'SCHOOL_ADMIN' || role === 'DEPUTY_HEAD';
   const isTeacher = role === 'CLASS_TEACHER' || role === 'SUBJECT_TEACHER';
 
-  // Fetch teacher assignments scoped to the selected academic year.
   const assignFetcher = useCallback(
     () => staffApi.listAssignments({ teacherId: userId, academicYearId: yearId }),
     [userId, yearId],
@@ -370,7 +543,6 @@ export function RubricGridTab({
     streams.filter((s) => s.classTeacher?._id === userId).map((s) => s._id),
   );
 
-  // Filter streams & grades according to teacher RBAC
   const allowedStreams = isAdminOrDeputy
     ? streams
     : streams.filter(
@@ -400,6 +572,9 @@ export function RubricGridTab({
 
   const selectedLa = learningAreas.find((la) => la._id === learningAreaId) ?? null;
   const strandValue = strandChoice === GENERAL_STRAND ? '' : strandChoice;
+  const selectedStrandObj =
+    selectedLa && strandValue ? selectedLa.strands.find((s) => s.name === strandValue) ?? null : null;
+  const subStrandValue = subStrandChoice === GENERAL_SUBSTRAND ? undefined : subStrandChoice;
 
   const canLoadGrid = Boolean(yearId && termName && streamId && learningAreaId);
   const fetcher = useCallback(
@@ -442,6 +617,7 @@ export function RubricGridTab({
                   setStreamId('');
                   setLearningAreaId('');
                   setStrandChoice(GENERAL_STRAND);
+                  setSubStrandChoice(GENERAL_SUBSTRAND);
                 })
               }
               placeholder="Select year"
@@ -474,6 +650,7 @@ export function RubricGridTab({
                   setStreamId('');
                   setLearningAreaId('');
                   setStrandChoice(GENERAL_STRAND);
+                  setSubStrandChoice(GENERAL_SUBSTRAND);
                 })
               }
               placeholder="Select grade"
@@ -489,6 +666,7 @@ export function RubricGridTab({
                   setStreamId(v);
                   setLearningAreaId('');
                   setStrandChoice(GENERAL_STRAND);
+                  setSubStrandChoice(GENERAL_SUBSTRAND);
                 })
               }
               disabled={!gradeId}
@@ -504,6 +682,7 @@ export function RubricGridTab({
                 requestFilterChange(() => {
                   setLearningAreaId(v);
                   setStrandChoice(GENERAL_STRAND);
+                  setSubStrandChoice(GENERAL_SUBSTRAND);
                 })
               }
               disabled={!streamId}
@@ -517,16 +696,37 @@ export function RubricGridTab({
         </div>
 
         {selectedLa && selectedLa.strands.length > 0 && (
-          <div className="mt-3 max-w-sm space-y-1.5">
-            <Label>Strand (optional)</Label>
-            <SimpleSelect
-              value={strandChoice}
-              onValueChange={(v) => requestFilterChange(() => setStrandChoice(v))}
-              options={[
-                { value: GENERAL_STRAND, label: 'General (Overall learning area)' },
-                ...selectedLa.strands.map((s) => ({ value: s.name, label: s.name })),
-              ]}
-            />
+          <div className="mt-3 grid max-w-2xl gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>Strand (optional)</Label>
+              <SimpleSelect
+                value={strandChoice}
+                onValueChange={(v) =>
+                  requestFilterChange(() => {
+                    setStrandChoice(v);
+                    setSubStrandChoice(GENERAL_SUBSTRAND);
+                  })
+                }
+                options={[
+                  { value: GENERAL_STRAND, label: 'General (Overall learning area)' },
+                  ...selectedLa.strands.map((s) => ({ value: s.name, label: s.name })),
+                ]}
+              />
+            </div>
+
+            {selectedStrandObj && selectedStrandObj.subStrands.length > 0 && (
+              <div className="space-y-1.5">
+                <Label>Sub-strand (optional)</Label>
+                <SimpleSelect
+                  value={subStrandChoice}
+                  onValueChange={setSubStrandChoice}
+                  options={[
+                    { value: GENERAL_SUBSTRAND, label: 'All / General' },
+                    ...selectedStrandObj.subStrands.map((sub) => ({ value: sub, label: sub })),
+                  ]}
+                />
+              </div>
+            )}
           </div>
         )}
       </Card>
@@ -567,6 +767,7 @@ export function RubricGridTab({
         <GridTable
           key={gridKey}
           grid={grid}
+          subStrandName={subStrandValue}
           onDirtyChange={setHasDirtyRows}
           onSaved={(msg) => {
             setNotice(msg);

@@ -2,12 +2,24 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { AlertCircle, Loader2, Plus, RefreshCw } from 'lucide-react';
+import {
+  AlertCircle,
+  Ban,
+  CheckCircle2,
+  KeyRound,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+} from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { ConfirmDialog } from '@/components/academics/shared';
+import { EditSchoolDialog } from '@/components/schools/EditSchoolDialog';
 import { OnboardSchoolDialog } from '@/components/schools/OnboardSchoolDialog';
+import { ResetAdminPasswordDialog } from '@/components/schools/ResetAdminPasswordDialog';
 import { getErrorMessage, schoolsApi } from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
 import { LEVEL_LABELS, type School, type SubscriptionStatus } from '@/types';
@@ -26,12 +38,20 @@ export default function SchoolsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [editingSchool, setEditingSchool] = useState<School | null>(null);
+  const [resettingSchool, setResettingSchool] = useState<School | null>(null);
+  const [suspendingSchool, setSuspendingSchool] = useState<School | null>(null);
+  const [activatingSchool, setActivatingSchool] = useState<School | null>(null);
 
   const [reloadKey, setReloadKey] = useState(0);
 
   const refresh = () => {
     setLoading(true);
     setReloadKey((k) => k + 1);
+  };
+
+  const replaceSchool = (updated: School) => {
+    setSchools((prev) => prev.map((item) => (item._id === updated._id ? updated : item)));
   };
 
   // Role guard: Super Admin only.
@@ -63,7 +83,7 @@ export default function SchoolsPage() {
   if (role !== 'SUPER_ADMIN') return null;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
+    <div className="mx-auto max-w-7xl space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-2xl font-semibold tracking-tight text-slate-900">Schools</h2>
@@ -102,42 +122,119 @@ export default function SchoolsPage() {
               <TableRow>
                 <TableHead>School</TableHead>
                 <TableHead>Code</TableHead>
+                <TableHead className="hidden lg:table-cell">Primary Admin</TableHead>
                 <TableHead>Levels offered</TableHead>
-                <TableHead>Subscription</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead className="hidden md:table-cell">Onboarded</TableHead>
+                <TableHead className="hidden xl:table-cell">Onboarded</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {schools.map((s) => (
-                <TableRow key={s._id}>
-                  <TableCell>
-                    <div className="font-medium text-slate-900">{s.name}</div>
-                    <div className="text-xs text-slate-500">{s.email ?? s.slug}</div>
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">{s.code}</TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap gap-1">
-                      {s.levelsOffered.map((l) => (
-                        <Badge key={l} variant="secondary">
-                          {LEVEL_LABELS[l]}
-                        </Badge>
-                      ))}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <Badge className={STATUS_STYLES[s.subscriptionStatus]}>{s.subscriptionStatus}</Badge>
-                  </TableCell>
-                  <TableCell>
-                    <Badge className={s.isActive ? STATUS_STYLES.ACTIVE : STATUS_STYLES.SUSPENDED}>
-                      {s.isActive ? 'Active' : 'Inactive'}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="hidden text-slate-500 md:table-cell">
-                    {new Date(s.createdAt).toLocaleDateString('en-KE', { dateStyle: 'medium' })}
-                  </TableCell>
-                </TableRow>
-              ))}
+              {schools.map((s) => {
+                const isSuspended = !s.isActive || s.subscriptionStatus === 'SUSPENDED';
+                const primaryAdmin = s.admins?.[0] ?? null;
+                return (
+                  <TableRow key={s._id}>
+                    <TableCell>
+                      <div className="font-medium text-slate-900">{s.name}</div>
+                      <div className="text-xs text-slate-500">{s.email ?? s.slug}</div>
+                      {isSuspended && s.suspensionReason && (
+                        <div className="mt-0.5 text-xs text-red-600">Reason: {s.suspensionReason}</div>
+                      )}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">{s.code}</TableCell>
+                    <TableCell className="hidden lg:table-cell">
+                      {primaryAdmin ? (
+                        <div>
+                          <div className="text-sm font-medium text-slate-800">
+                            {primaryAdmin.firstName} {primaryAdmin.lastName}
+                          </div>
+                          <div className="text-xs text-slate-500">{primaryAdmin.email}</div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-400">No admin</span>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap gap-1">
+                        {s.levelsOffered.map((l) => (
+                          <Badge key={l} variant="secondary">
+                            {LEVEL_LABELS[l]}
+                          </Badge>
+                        ))}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge className={STATUS_STYLES[s.subscriptionStatus]}>{s.subscriptionStatus}</Badge>
+                        {!s.isActive && s.subscriptionStatus !== 'SUSPENDED' && (
+                          <Badge className={STATUS_STYLES.SUSPENDED}>Inactive</Badge>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="hidden text-xs text-slate-500 xl:table-cell">
+                      {new Date(s.createdAt).toLocaleDateString('en-KE', { dateStyle: 'medium' })}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          title="Edit school"
+                          aria-label={`Edit ${s.name}`}
+                          onClick={() => setEditingSchool(s)}
+                        >
+                          <Pencil className="size-4 text-slate-600" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          title="Reset School Admin password"
+                          aria-label={`Reset admin password for ${s.name}`}
+                          disabled={!s.admins || s.admins.length === 0}
+                          onClick={() => setResettingSchool(s)}
+                        >
+                          <KeyRound className="size-4 text-slate-600" />
+                        </Button>
+                        {isSuspended ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-8 gap-1 border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+                            onClick={() => setActivatingSchool(s)}
+                          >
+                            <CheckCircle2 className="size-3.5" />
+                            <span className="hidden sm:inline">Reactivate</span>
+                          </Button>
+                        ) : (
+                          <>
+                            {s.subscriptionStatus === 'TRIAL' && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-8 gap-1 border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+                                onClick={() => setActivatingSchool(s)}
+                              >
+                                <CheckCircle2 className="size-3.5" />
+                                <span className="hidden sm:inline">Activate</span>
+                              </Button>
+                            )}
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-8 gap-1 border-red-200 text-red-700 hover:bg-red-50"
+                              onClick={() => setSuspendingSchool(s)}
+                            >
+                              <Ban className="size-3.5" />
+                              <span className="hidden sm:inline">Suspend</span>
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         )}
@@ -147,6 +244,68 @@ export default function SchoolsPage() {
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         onCreated={(school) => setSchools((prev) => [school, ...prev])}
+      />
+
+      <EditSchoolDialog
+        school={editingSchool}
+        open={Boolean(editingSchool)}
+        onOpenChange={(open) => {
+          if (!open) setEditingSchool(null);
+        }}
+        onUpdated={replaceSchool}
+      />
+
+      <ResetAdminPasswordDialog
+        school={resettingSchool}
+        open={Boolean(resettingSchool)}
+        onOpenChange={(open) => {
+          if (!open) setResettingSchool(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(suspendingSchool)}
+        onOpenChange={(open) => {
+          if (!open) setSuspendingSchool(null);
+        }}
+        title={suspendingSchool ? `Suspend ${suspendingSchool.name}?` : 'Suspend school?'}
+        description="All staff, teachers, bursars, and parents at this school will immediately lose access and be signed out."
+        confirmLabel="Suspend school"
+        confirmVariant="destructive"
+        reasonLabel="Suspension reason"
+        reasonPlaceholder="e.g., Overdue subscription renewal or administrative hold"
+        onConfirm={async (reason) => {
+          if (!suspendingSchool) return;
+          const updated = await schoolsApi.updateStatus(suspendingSchool._id, {
+            subscriptionStatus: 'SUSPENDED',
+            isActive: false,
+            suspensionReason: reason ?? null,
+          });
+          replaceSchool(updated);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(activatingSchool)}
+        onOpenChange={(open) => {
+          if (!open) setActivatingSchool(null);
+        }}
+        title={
+          activatingSchool
+            ? `${activatingSchool.subscriptionStatus === 'SUSPENDED' || !activatingSchool.isActive ? 'Reactivate' : 'Activate'} ${activatingSchool.name}?`
+            : 'Activate school?'
+        }
+        description="This will set the school subscription status to ACTIVE and restore full access for all users."
+        confirmLabel="Activate school"
+        confirmVariant="default"
+        onConfirm={async () => {
+          if (!activatingSchool) return;
+          const updated = await schoolsApi.updateStatus(activatingSchool._id, {
+            subscriptionStatus: 'ACTIVE',
+            isActive: true,
+          });
+          replaceSchool(updated);
+        }}
       />
     </div>
   );

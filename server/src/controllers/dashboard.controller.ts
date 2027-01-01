@@ -12,6 +12,7 @@ import { Stream } from '../models/Stream';
 import { Student } from '../models/Student';
 import { TeacherAssignment } from '../models/TeacherAssignment';
 import { User } from '../models/User';
+import { SCHOOL_SUSPENDED_MSG } from '../middleware/auth.middleware';
 import { AppError, asyncHandler } from '../utils/http';
 import { getSchoolId, toObjectId } from '../utils/tenant';
 import { todayIsoEAT } from './attendance.controller';
@@ -162,9 +163,14 @@ export const getDashboardOverview = asyncHandler(async (req: Request, res: Respo
 
   // Tenant roles: enforce active school (mirrors requireTenant)
   const schoolId = getSchoolId(req);
-  const school = await School.findById(schoolId).select('isActive subscriptionStatus').lean();
+  const school = await School.findById(schoolId)
+    .select('isActive subscriptionStatus suspensionReason')
+    .lean();
   if (!school || !school.isActive || school.subscriptionStatus === 'SUSPENDED') {
-    throw new AppError(403, 'This school account is inactive or suspended');
+    throw new AppError(403, SCHOOL_SUSPENDED_MSG, undefined, {
+      code: 'SCHOOL_SUSPENDED',
+      suspensionReason: school?.suspensionReason ?? null,
+    });
   }
 
   const today = todayIsoEAT();

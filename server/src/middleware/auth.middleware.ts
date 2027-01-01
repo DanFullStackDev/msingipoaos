@@ -44,6 +44,9 @@ export const authorize =
     next();
   };
 
+export const SCHOOL_SUSPENDED_MSG =
+  'This school account is currently suspended. Contact MsingiPoaOS support.';
+
 /**
  * For school-level routes: requires a JWT-derived schoolId and an active school.
  * Must run after `protect`.
@@ -53,10 +56,14 @@ export const requireTenant = asyncHandler(async (req: Request, _res: Response, n
   if (!req.user.schoolId) {
     throw new AppError(403, 'This route requires a school (tenant) context');
   }
-  const school = await School.findById(req.user.schoolId).select('isActive subscriptionStatus').lean();
-  if (!school) throw new AppError(403, 'School not found');
-  if (!school.isActive || school.subscriptionStatus === 'SUSPENDED') {
-    throw new AppError(403, 'This school account is inactive or suspended');
+  const school = await School.findById(req.user.schoolId)
+    .select('isActive subscriptionStatus suspensionReason')
+    .lean();
+  if (!school || !school.isActive || school.subscriptionStatus === 'SUSPENDED') {
+    throw new AppError(403, SCHOOL_SUSPENDED_MSG, undefined, {
+      code: 'SCHOOL_SUSPENDED',
+      suspensionReason: school?.suspensionReason ?? null,
+    });
   }
   next();
 });

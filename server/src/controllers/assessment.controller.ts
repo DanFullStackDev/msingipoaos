@@ -5,6 +5,7 @@ import {
   ASSESSMENT_TYPES,
   AssessmentType,
   CbeRubric,
+  CurriculumLevel,
   pointsToRubric,
   RUBRIC_LABELS,
   RUBRIC_POINTS,
@@ -13,6 +14,7 @@ import {
 } from '../constants';
 import { AcademicYear } from '../models/AcademicYear';
 import { Assessment } from '../models/Assessment';
+import { Attendance } from '../models/Attendance';
 import { Grade } from '../models/Grade';
 import { LearningArea } from '../models/LearningArea';
 import { PortfolioItem } from '../models/PortfolioItem';
@@ -26,6 +28,7 @@ import { AppError, asyncHandler } from '../utils/http';
 import { getTeacherAssignedStreamIds } from '../utils/teacherScope';
 import { getSchoolId, toObjectId } from '../utils/tenant';
 import {
+  autoRemarksSchema,
   bulkUpsertAssessmentsSchema,
   createPortfolioSchema,
   publishReportsSchema,
@@ -115,6 +118,250 @@ async function assertTeacherScope(
 
 const compareAdmNo = (a?: string, b?: string) =>
   (a ?? '').localeCompare(b ?? '', undefined, { numeric: true, sensitivity: 'base' });
+
+function assertAdminDeputyOrStreamClassTeacher(
+  req: Request,
+  streamClassTeacherId?: Types.ObjectId | { _id?: Types.ObjectId } | null,
+) {
+  const role = req.user!.role;
+  if (role === 'SCHOOL_ADMIN' || role === 'DEPUTY_HEAD') return;
+  const ctId =
+    streamClassTeacherId && typeof streamClassTeacherId === 'object' && '_id' in streamClassTeacherId
+      ? streamClassTeacherId._id
+      : streamClassTeacherId;
+  if ((role === 'CLASS_TEACHER' || role === 'SUBJECT_TEACHER') && ctId && String(ctId) === req.user!.userId) {
+    return;
+  }
+  throw new AppError(
+    403,
+    'Only a School Admin, Deputy Head, or this stream’s assigned Class Teacher can access this resource',
+  );
+}
+
+function buildAttendanceSummary(counts: { PRESENT: number; ABSENT: number; LATE: number; EXCUSED: number }) {
+  const present = counts.PRESENT;
+  const absent = counts.ABSENT;
+  const late = counts.LATE;
+  const excused = counts.EXCUSED;
+  const totalDays = present + absent + late + excused;
+  const attendanceRate = totalDays > 0 ? Math.round(((present + late) / totalDays) * 1000) / 10 : null;
+  return { present, absent, late, excused, totalDays, attendanceRate };
+}
+
+type PopulatedAssessmentRow = {
+  _id: Types.ObjectId;
+  gradeId: Types.ObjectId;
+  streamId: Types.ObjectId;
+  studentId: Types.ObjectId;
+  learningAreaId: unknown;
+  assessmentType: AssessmentType;
+  strandName: string;
+  subStrandName?: string;
+  rubric: CbeRubric;
+  points: number;
+  scorePercentage?: number;
+  teacherRemark?: string;
+};
+
+function summarizeLearnerAssessments(assessments: PopulatedAssessmentRow[]) {
+  const grouped = new Map<
+    string,
+    {
+      learningArea: { _id: Types.ObjectId; name: string; code: string; level: string; isCore: boolean };
+      entries: PopulatedAssessmentRow[];
+    }
+  >();
+
+  for (const a of assessments) {
+    const la = a.learningAreaId as unknown as {
+      _id: Types.ObjectId;
+      name: string;
+      code: string;
+      level: string;
+      isCore: boolean;
+    };
+    if (!la) continue;
+    const key = String(la._id);
+    const bucket = grouped.get(key) ?? { learningArea: la, entries: [] };
+    bucket.entries.push(a);
+    grouped.set(key, bucket);
+  }
+
+  const learningAreasWithRaw = [...grouped.values()]
+    .map(({ learningArea, entries }) => {
+      const rawAvgPoints = entries.reduce((acc, e) => acc + e.points, 0) / entries.length;
+      const overallRubric: CbeRubric = pointsToRubric(rawAvgPoints);
+      const avgPoints = round2(rawAvgPoints);
+      const scoredEntries = entries.filter((e) => typeof e.scorePercentage === 'number');
+      const avgScore =
+        scoredEntries.length > 0
+          ? round2(scoredEntries.reduce((acc, e) => acc + (e.scorePercentage ?? 0), 0) / scoredEntries.length)
+          : null;
+      const remarks = entries
+        .map((e) => e.teacherRemark?.trim())
+        .filter((r): r is string => Boolean(r));
+
+      return {
+        learningArea,
+        _rawAvgPoints: rawAvgPoints,
+        averagePoints: avgPoints,
+        overallRubric,
+        overallRubricLabel: RUBRIC_LABELS[overallRubric],
+        averageScorePercentage: avgScore,
+        teacherRemarks: [...new Set(remarks)].join(' · '),
+        entries: entries.map((e) => ({
+          _id: e._id,
+          assessmentType: e.assessmentType,
+          strandName: e.strandName,
+          subStrandName: e.subStrandName,
+          rubric: e.rubric,
+          rubricLabel: RUBRIC_LABELS[e.rubric],
+          points: e.points,
+          scorePercentage: e.scorePercentage ?? null,
+          teacherRemark: e.teacherRemark ?? '',
+        })),
+      };
+    })
+    .sort((a, b) => a.learningArea.name.localeCompare(b.learningArea.name));
+
+  const rawOverallAverage =
+    learningAreasWithRaw.length > 0
+      ? learningAreasWithRaw.reduce((acc, la) => acc + la._rawAvgPoints, 0) / learningAreasWithRaw.length
+      : null;
+  const overallRubric = rawOverallAverage !== null ? pointsToRubric(rawOverallAverage) : null;
+  const overallAveragePoints = rawOverallAverage !== null ? round2(rawOverallAverage) : null;
+
+  const sortedByScore = [...learningAreasWithRaw].sort((a, b) => b._rawAvgPoints - a._rawAvgPoints);
+  const topAreas = sortedByScore.filter((l) => l._rawAvgPoints >= 3).slice(0, 2).map((l) => l.learningArea.name);
+  const growthAreas = sortedByScore
+    .filter((l) => l._rawAvgPoints < 2.5)
+    .slice(-2)
+    .reverse()
+    .map((l) => l.learningArea.name);
+
+  const learningAreas = learningAreasWithRaw.map(({ _rawAvgPoints: _, ...rest }) => {
+    void _;
+    return rest;
+  });
+
+  return {
+    learningAreas,
+    summary: {
+      assessedLearningAreas: learningAreas.length,
+      overallAveragePoints,
+      overallRubric,
+      overallRubricLabel: overallRubric ? RUBRIC_LABELS[overallRubric] : null,
+    },
+    topAreas,
+    growthAreas,
+  };
+}
+
+function buildAutoCbeRemark({
+  firstName,
+  overallRubric,
+  topAreas,
+  growthAreas,
+  target,
+}: {
+  firstName: string;
+  overallRubric: CbeRubric | null;
+  topAreas: string[];
+  growthAreas: string[];
+  target: 'CLASS_TEACHER' | 'HEAD_TEACHER';
+}): string {
+  const name = firstName.trim() || 'The learner';
+  const topText = topAreas.length > 0 ? topAreas.join(' and ') : '';
+  const growthText = growthAreas.length > 0 ? growthAreas.join(' and ') : '';
+
+  if (target === 'HEAD_TEACHER') {
+    if (overallRubric === 'EE') {
+      return `Commendable mastery of CBE competencies this term. ${name} demonstrates initiative and depth of understanding. Keep nurturing this curiosity next term.`;
+    }
+    if (overallRubric === 'ME') {
+      return `Well done, ${name}. You have steadily met expected CBE competencies this term. Continue practising consistently to reach exceeding expectations.`;
+    }
+    if (overallRubric === 'AE') {
+      return `${name} is approaching expected competencies and showing encouraging effort. Focused support at school and home will unlock stronger progress next term.`;
+    }
+    if (overallRubric === 'BE') {
+      return `Thank you for the effort shown this term, ${name}. Let us partner closely with parents and teachers on targeted foundational support next term.`;
+    }
+    return `Encouraging term engagement from ${name}. We look forward to continued competency growth next term.`;
+  }
+
+  // CLASS_TEACHER
+  if (overallRubric === 'EE') {
+    return `${name} consistently exceeds expectations${topText ? `, showing outstanding competency in ${topText}` : ''}. Encourage ${name} to mentor peers and take on enrichment tasks next term.`;
+  }
+  if (overallRubric === 'ME') {
+    const strength = topText ? ` with notable strength in ${topText}` : '';
+    const growth = growthText ? `, while giving extra practice to ${growthText}` : '';
+    return `${name} reliably meets learning expectations${strength}${growth}. Consistent daily revision and active class participation will sustain this positive trajectory.`;
+  }
+  if (overallRubric === 'AE') {
+    const focus = growthText ? ` especially in ${growthText}` : '';
+    return `${name} is making steady progress toward expected competencies${focus}. Guided practice, hands-on activities, and regular homework support will build confidence.`;
+  }
+  if (overallRubric === 'BE') {
+    const focus = growthText ? ` in ${growthText}` : ' across core learning areas';
+    return `${name} needs targeted support to strengthen foundational competencies${focus}. A structured remedial plan and close home-school follow-up are recommended.`;
+  }
+  return `${name} participated actively this term. Continued encouragement and regular attendance will support steady competency development.`;
+}
+
+async function resolveStreamTermStudents(
+  schoolId: Types.ObjectId,
+  academicYearId: Types.ObjectId,
+  termName: TermName,
+  streamId: Types.ObjectId,
+) {
+  const [activeStudents, histAssessmentIds, histReportIds] = await Promise.all([
+    Student.find({ schoolId, currentStreamId: streamId, status: 'ACTIVE' })
+      .select('admissionNumber upi firstName middleName lastName gender photoUrl status currentGradeId currentStreamId')
+      .lean(),
+    Assessment.distinct('studentId', { schoolId, academicYearId, termName, streamId }),
+    TermReport.distinct('studentId', { schoolId, academicYearId, termName, streamId }),
+  ]);
+
+  const activeIds = new Set(activeStudents.map((s) => String(s._id)));
+  const extraIds = new Set<string>();
+  for (const id of histAssessmentIds) {
+    if (!activeIds.has(String(id))) extraIds.add(String(id));
+  }
+  for (const id of histReportIds) {
+    if (!activeIds.has(String(id))) extraIds.add(String(id));
+  }
+
+  const historicalStudents =
+    extraIds.size > 0
+      ? await Student.find({
+          schoolId,
+          _id: { $in: [...extraIds].map((id) => new Types.ObjectId(id)) },
+        })
+          .select('admissionNumber upi firstName middleName lastName gender photoUrl status currentGradeId currentStreamId')
+          .lean()
+      : [];
+
+  // Exclude active students whose historical snapshot for this exact term belongs to a different stream.
+  const activeWithOtherStream =
+    activeStudents.length > 0
+      ? await TermReport.find({
+          schoolId,
+          academicYearId,
+          termName,
+          studentId: { $in: activeStudents.map((s) => s._id) },
+          streamId: { $ne: streamId, $exists: true },
+        })
+          .select('studentId')
+          .lean()
+      : [];
+  const otherStreamSet = new Set(activeWithOtherStream.map((r) => String(r.studentId)));
+
+  return [...activeStudents.filter((s) => !otherStreamSet.has(String(s._id))), ...historicalStudents].sort(
+    (a, b) => compareAdmNo(a.admissionNumber, b.admissionNumber),
+  );
+}
 
 // ------------------------------------------------------------------ Entry Grid
 
@@ -628,7 +875,7 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
 
   const { year, termName } = await resolveYearAndTerm(schoolId, yearParam, termParam);
 
-  const [school, student, termReport, assessments] = await Promise.all([
+  const [school, student, termReport, assessments, attendanceAgg] = await Promise.all([
     School.findById(schoolId).select('name code email phone address logoUrl').lean(),
     Student.findOne({ _id: studentId, schoolId })
       .populate('currentGradeId', 'name level')
@@ -655,6 +902,18 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
       .populate('learningAreaId', 'name code level isCore')
       .sort({ createdAt: 1 })
       .lean(),
+    Attendance.aggregate<{ _id: string; count: number }>([
+      {
+        $match: {
+          schoolId,
+          academicYearId: year._id,
+          termName,
+          studentId,
+          session: 'DAILY',
+        },
+      },
+      { $group: { _id: '$status', count: { $sum: 1 } } },
+    ]),
   ]);
 
   if (!student) throw new AppError(404, 'Student not found');
@@ -721,76 +980,15 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
     }
   }
 
-  const grouped = new Map<
-    string,
-    {
-      learningArea: { _id: Types.ObjectId; name: string; code: string; level: string; isCore: boolean };
-      entries: typeof assessments;
-    }
-  >();
+  const { learningAreas, summary } = summarizeLearnerAssessments(
+    assessments as unknown as PopulatedAssessmentRow[],
+  );
 
-  for (const a of assessments) {
-    const la = a.learningAreaId as unknown as {
-      _id: Types.ObjectId;
-      name: string;
-      code: string;
-      level: string;
-      isCore: boolean;
-    };
-    if (!la) continue;
-    const key = String(la._id);
-    const bucket = grouped.get(key) ?? { learningArea: la, entries: [] };
-    bucket.entries.push(a);
-    grouped.set(key, bucket);
+  const attCounts = { PRESENT: 0, ABSENT: 0, LATE: 0, EXCUSED: 0 };
+  for (const row of attendanceAgg) {
+    if (row._id in attCounts) attCounts[row._id as keyof typeof attCounts] = row.count;
   }
-
-  const learningAreas = [...grouped.values()]
-    .map(({ learningArea, entries }) => {
-      const rawAvgPoints = entries.reduce((acc, e) => acc + e.points, 0) / entries.length;
-      const overallRubric: CbeRubric = pointsToRubric(rawAvgPoints);
-      const avgPoints = round2(rawAvgPoints);
-      const scoredEntries = entries.filter((e) => typeof e.scorePercentage === 'number');
-      const avgScore =
-        scoredEntries.length > 0
-          ? round2(scoredEntries.reduce((acc, e) => acc + (e.scorePercentage ?? 0), 0) / scoredEntries.length)
-          : null;
-      const remarks = entries
-        .map((e) => e.teacherRemark?.trim())
-        .filter((r): r is string => Boolean(r));
-
-      return {
-        learningArea,
-        _rawAvgPoints: rawAvgPoints,
-        averagePoints: avgPoints,
-        overallRubric,
-        overallRubricLabel: RUBRIC_LABELS[overallRubric],
-        averageScorePercentage: avgScore,
-        teacherRemarks: [...new Set(remarks)].join(' · '),
-        entries: entries.map((e) => ({
-          _id: e._id,
-          assessmentType: e.assessmentType,
-          strandName: e.strandName,
-          subStrandName: e.subStrandName,
-          rubric: e.rubric,
-          rubricLabel: RUBRIC_LABELS[e.rubric],
-          points: e.points,
-          scorePercentage: e.scorePercentage ?? null,
-          teacherRemark: e.teacherRemark ?? '',
-        })),
-      };
-    })
-    .sort((a, b) => a.learningArea.name.localeCompare(b.learningArea.name));
-
-  const rawOverallAverage =
-    learningAreas.length > 0
-      ? learningAreas.reduce((acc, la) => acc + la._rawAvgPoints, 0) / learningAreas.length
-      : null;
-  const overallRubric = rawOverallAverage !== null ? pointsToRubric(rawOverallAverage) : null;
-  const overallAveragePoints = rawOverallAverage !== null ? round2(rawOverallAverage) : null;
-  const learningAreasPublic = learningAreas.map(({ _rawAvgPoints: _, ...rest }) => {
-    void _;
-    return rest;
-  });
+  const attendanceSummary = buildAttendanceSummary(attCounts);
 
   const reportStudent = {
     _id: student._id,
@@ -813,13 +1011,9 @@ export const getReportCard = asyncHandler(async (req: Request, res: Response) =>
       termName,
       student: reportStudent,
       termReport: termReport ?? null,
-      learningAreas: learningAreasPublic,
-      summary: {
-        assessedLearningAreas: learningAreas.length,
-        overallAveragePoints,
-        overallRubric,
-        overallRubricLabel: overallRubric ? RUBRIC_LABELS[overallRubric] : null,
-      },
+      learningAreas,
+      summary,
+      attendanceSummary,
     },
   });
 });
@@ -953,6 +1147,368 @@ export const publishStreamReports = asyncHandler(async (req: Request, res: Respo
     success: true,
     message: `${allStudentIds.length} report card${allStudentIds.length === 1 ? '' : 's'} ${input.isPublished ? 'published' : 'moved back to draft'}`,
     data: { count: allStudentIds.length, isPublished: input.isPublished },
+  });
+});
+
+// ------------------------------------------- Stream Readiness, Auto-Remarks & Batch Print
+
+export const getStreamReadiness = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const yearIdRaw = typeof req.query.academicYearId === 'string' ? req.query.academicYearId : '';
+  const termRaw = typeof req.query.termName === 'string' ? req.query.termName : '';
+  const streamIdRaw = typeof req.query.streamId === 'string' ? req.query.streamId : '';
+
+  if (!yearIdRaw || !streamIdRaw) {
+    throw new AppError(400, 'academicYearId and streamId are required');
+  }
+  if (!TERM_NAMES.includes(termRaw as TermName)) {
+    throw new AppError(400, 'Valid termName is required');
+  }
+
+  const academicYearId = toObjectId(yearIdRaw, 'academic year');
+  const streamId = toObjectId(streamIdRaw, 'stream');
+  const termName = termRaw as TermName;
+
+  const [year, stream] = await Promise.all([
+    AcademicYear.findOne({ _id: academicYearId, schoolId }).select('_id name').lean(),
+    Stream.findOne({ _id: streamId, schoolId })
+      .populate('gradeId', 'name level')
+      .populate('classTeacherId', 'firstName lastName')
+      .lean(),
+  ]);
+  if (!year) throw new AppError(404, 'Academic year not found');
+  if (!stream) throw new AppError(404, 'Stream not found');
+
+  const classTeacherObj = stream.classTeacherId as unknown as {
+    _id?: Types.ObjectId;
+    firstName?: string;
+    lastName?: string;
+  } | null;
+  assertAdminDeputyOrStreamClassTeacher(req, classTeacherObj?._id ?? null);
+
+  const grade = stream.gradeId as unknown as { _id: Types.ObjectId; name: string; level: CurriculumLevel };
+  const students = await resolveStreamTermStudents(schoolId, academicYearId, termName, stream._id);
+  const studentIds = students.map((s) => s._id);
+  const totalStudents = students.length;
+  const missingUpiCount = students.filter((s) => !s.upi || !s.upi.trim()).length;
+
+  const [learningAreas, assignments, reports, assessedAgg] = await Promise.all([
+    LearningArea.find({ schoolId, level: grade.level })
+      .select('name code isCore')
+      .sort({ isCore: -1, name: 1 })
+      .lean(),
+    TeacherAssignment.find({ schoolId, academicYearId, streamId })
+      .populate('teacherId', 'firstName lastName')
+      .lean(),
+    studentIds.length > 0
+      ? TermReport.find({ schoolId, academicYearId, termName, studentId: { $in: studentIds } })
+          .select('studentId classTeacherRemark headTeacherRemark isPublished')
+          .lean()
+      : Promise.resolve([]),
+    studentIds.length > 0
+      ? Assessment.aggregate<{ _id: Types.ObjectId; students: Types.ObjectId[] }>([
+          { $match: { schoolId, academicYearId, termName, studentId: { $in: studentIds } } },
+          { $group: { _id: '$learningAreaId', students: { $addToSet: '$studentId' } } },
+        ])
+      : Promise.resolve([]),
+  ]);
+
+  const teacherByLa = new Map<string, string>();
+  for (const a of assignments) {
+    const t = a.teacherId as unknown as { firstName?: string; lastName?: string } | null;
+    if (t?.firstName) {
+      teacherByLa.set(String(a.learningAreaId), `${t.firstName} ${t.lastName ?? ''}`.trim());
+    }
+  }
+  const classTeacherName = classTeacherObj?.firstName
+    ? `${classTeacherObj.firstName} ${classTeacherObj.lastName ?? ''}`.trim()
+    : undefined;
+
+  const assessedCountByLa = new Map(assessedAgg.map((row) => [String(row._id), row.students.length]));
+  const classRemarksCount = reports.filter((r) => Boolean(r.classTeacherRemark?.trim())).length;
+  const headRemarksCount = reports.filter((r) => Boolean(r.headTeacherRemark?.trim())).length;
+  const publishedCount = reports.filter((r) => Boolean(r.isPublished)).length;
+
+  res.json({
+    success: true,
+    data: {
+      academicYear: year,
+      termName,
+      grade: { _id: grade._id, name: grade.name, level: grade.level },
+      stream: { _id: stream._id, name: stream.name },
+      totalStudents,
+      missingUpiCount,
+      classRemarksCount,
+      headRemarksCount,
+      publishedCount,
+      learningAreas: learningAreas.map((la) => {
+        const assessedCount = assessedCountByLa.get(String(la._id)) ?? 0;
+        const completionPercent = totalStudents > 0 ? Math.min(100, Math.round((assessedCount / totalStudents) * 100)) : 0;
+        const assignedTeacherName =
+          teacherByLa.get(String(la._id)) ?? (grade.level !== 'JUNIOR_SCHOOL' ? classTeacherName : undefined);
+        return {
+          learningAreaId: la._id,
+          name: la.name,
+          code: la.code,
+          isCore: Boolean(la.isCore),
+          ...(assignedTeacherName ? { assignedTeacherName } : {}),
+          assessedCount,
+          completionPercent,
+        };
+      }),
+    },
+  });
+});
+
+export const autoDraftStreamRemarks = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const input = req.body as z.infer<typeof autoRemarksSchema>;
+  const academicYearId = toObjectId(input.academicYearId, 'academic year');
+  const streamId = toObjectId(input.streamId, 'stream');
+
+  const [year, stream] = await Promise.all([
+    AcademicYear.exists({ _id: academicYearId, schoolId }),
+    Stream.findOne({ _id: streamId, schoolId }).select('_id name gradeId classTeacherId').lean(),
+  ]);
+  if (!year) throw new AppError(404, 'Academic year not found');
+  if (!stream) throw new AppError(404, 'Stream not found');
+
+  assertAdminDeputyOrStreamClassTeacher(req, stream.classTeacherId ?? null);
+
+  const isTeacher = req.user!.role === 'CLASS_TEACHER' || req.user!.role === 'SUBJECT_TEACHER';
+  if (isTeacher && input.target !== 'CLASS_TEACHER') {
+    throw new AppError(403, 'Class teachers can only auto-draft Class Teacher remarks');
+  }
+
+  const students = await resolveStreamTermStudents(schoolId, academicYearId, input.termName, stream._id);
+  if (students.length === 0) {
+    res.json({
+      success: true,
+      message: 'No learners found in this stream for the selected term',
+      data: { updated: 0, skipped: 0, target: input.target },
+    });
+    return;
+  }
+
+  const studentIds = students.map((s) => s._id);
+  const [reports, assessments] = await Promise.all([
+    TermReport.find({ schoolId, academicYearId, termName: input.termName, studentId: { $in: studentIds } }).lean(),
+    Assessment.find({ schoolId, academicYearId, termName: input.termName, studentId: { $in: studentIds } })
+      .populate('learningAreaId', 'name code level isCore')
+      .lean(),
+  ]);
+
+  const reportByStudent = new Map(reports.map((r) => [String(r.studentId), r]));
+  const assessmentsByStudent = new Map<string, PopulatedAssessmentRow[]>();
+  for (const a of assessments) {
+    const key = String(a.studentId);
+    const list = assessmentsByStudent.get(key) ?? [];
+    list.push(a as unknown as PopulatedAssessmentRow);
+    assessmentsByStudent.set(key, list);
+  }
+
+  const targetField = input.target === 'CLASS_TEACHER' ? 'classTeacherRemark' : 'headTeacherRemark';
+  let skipped = 0;
+  const ops: Parameters<typeof TermReport.bulkWrite>[0] = [];
+
+  for (const student of students) {
+    const sid = String(student._id);
+    const existing = reportByStudent.get(sid);
+    const currentRemark = existing?.[targetField]?.trim();
+    if (currentRemark || (isTeacher && existing?.isPublished)) {
+      skipped++;
+      continue;
+    }
+
+    const { summary, topAreas, growthAreas } = summarizeLearnerAssessments(
+      assessmentsByStudent.get(sid) ?? [],
+    );
+    const remark = buildAutoCbeRemark({
+      firstName: student.firstName,
+      overallRubric: summary.overallRubric,
+      topAreas,
+      growthAreas,
+      target: input.target,
+    });
+
+    ops.push({
+      updateOne: {
+        filter: { schoolId, academicYearId, termName: input.termName, studentId: student._id },
+        update: {
+          $set: {
+            [targetField]: remark,
+            gradeId: existing?.gradeId ?? stream.gradeId,
+            streamId: existing?.streamId ?? stream._id,
+          },
+          $setOnInsert: {
+            schoolId,
+            academicYearId,
+            termName: input.termName,
+            studentId: student._id,
+          },
+        },
+        upsert: true,
+      },
+    });
+  }
+
+  if (ops.length > 0) {
+    await TermReport.bulkWrite(ops, { ordered: false });
+  }
+
+  res.json({
+    success: true,
+    message: `Drafted ${ops.length} ${input.target === 'CLASS_TEACHER' ? 'class teacher' : 'head teacher'} remark${ops.length === 1 ? '' : 's'}${skipped ? ` (${skipped} skipped)` : ''}`,
+    data: { updated: ops.length, skipped, target: input.target },
+  });
+});
+
+export const getStreamReportCardsPrint = asyncHandler(async (req: Request, res: Response) => {
+  const schoolId = getSchoolId(req);
+  const yearIdRaw = typeof req.query.academicYearId === 'string' ? req.query.academicYearId : '';
+  const termRaw = typeof req.query.termName === 'string' ? req.query.termName : '';
+  const streamIdRaw = typeof req.query.streamId === 'string' ? req.query.streamId : '';
+
+  if (!yearIdRaw || !streamIdRaw) {
+    throw new AppError(400, 'academicYearId and streamId are required');
+  }
+  if (!TERM_NAMES.includes(termRaw as TermName)) {
+    throw new AppError(400, 'Valid termName is required');
+  }
+
+  const academicYearId = toObjectId(yearIdRaw, 'academic year');
+  const streamId = toObjectId(streamIdRaw, 'stream');
+  const termName = termRaw as TermName;
+
+  const [school, year, stream] = await Promise.all([
+    School.findById(schoolId).select('name code email phone address logoUrl').lean(),
+    AcademicYear.findOne({ _id: academicYearId, schoolId }).select('_id name').lean(),
+    Stream.findOne({ _id: streamId, schoolId })
+      .populate('gradeId', 'name level')
+      .populate('classTeacherId', 'firstName lastName')
+      .lean(),
+  ]);
+  if (!year) throw new AppError(404, 'Academic year not found');
+  if (!stream) throw new AppError(404, 'Stream not found');
+
+  const classTeacherObj = stream.classTeacherId as unknown as {
+    _id: Types.ObjectId;
+    firstName: string;
+    lastName: string;
+  } | null;
+  assertAdminDeputyOrStreamClassTeacher(req, classTeacherObj?._id ?? null);
+
+  const gradeObj = stream.gradeId as unknown as { _id: Types.ObjectId; name: string; level: string };
+  const students = await resolveStreamTermStudents(schoolId, academicYearId, termName, stream._id);
+  const studentIds = students.map((s) => s._id);
+
+  if (studentIds.length === 0) {
+    res.json({
+      success: true,
+      data: {
+        school,
+        academicYear: year,
+        termName,
+        grade: gradeObj,
+        stream: { _id: stream._id, name: stream.name },
+        reports: [],
+      },
+    });
+    return;
+  }
+
+  const [termReports, allAssessments, attendanceAgg] = await Promise.all([
+    TermReport.find({ schoolId, academicYearId, termName, studentId: { $in: studentIds } })
+      .populate('gradeId', 'name level')
+      .populate({
+        path: 'streamId',
+        select: 'name classTeacherId',
+        populate: { path: 'classTeacherId', select: 'firstName lastName' },
+      })
+      .lean(),
+    Assessment.find({ schoolId, academicYearId, termName, studentId: { $in: studentIds } })
+      .populate('learningAreaId', 'name code level isCore')
+      .sort({ createdAt: 1 })
+      .lean(),
+    Attendance.aggregate<{ _id: { studentId: Types.ObjectId; status: string }; count: number }>([
+      {
+        $match: {
+          schoolId,
+          academicYearId,
+          termName,
+          session: 'DAILY',
+          studentId: { $in: studentIds },
+        },
+      },
+      { $group: { _id: { studentId: '$studentId', status: '$status' }, count: { $sum: 1 } } },
+    ]),
+  ]);
+
+  const reportByStudent = new Map(termReports.map((r) => [String(r.studentId), r]));
+  const assessmentsByStudent = new Map<string, PopulatedAssessmentRow[]>();
+  for (const a of allAssessments) {
+    const key = String(a.studentId);
+    const list = assessmentsByStudent.get(key) ?? [];
+    list.push(a as unknown as PopulatedAssessmentRow);
+    assessmentsByStudent.set(key, list);
+  }
+  const attByStudent = new Map<string, { PRESENT: number; ABSENT: number; LATE: number; EXCUSED: number }>();
+  for (const row of attendanceAgg) {
+    const key = String(row._id.studentId);
+    const bucket = attByStudent.get(key) ?? { PRESENT: 0, ABSENT: 0, LATE: 0, EXCUSED: 0 };
+    if (row._id.status in bucket) {
+      bucket[row._id.status as keyof typeof bucket] = row.count;
+    }
+    attByStudent.set(key, bucket);
+  }
+
+  const defaultStreamSnap = {
+    _id: stream._id,
+    name: stream.name,
+    classTeacherId: classTeacherObj,
+  };
+
+  const reports = students.map((student) => {
+    const sid = String(student._id);
+    const termReport = reportByStudent.get(sid) ?? null;
+    const { learningAreas, summary } = summarizeLearnerAssessments(assessmentsByStudent.get(sid) ?? []);
+    const attendanceSummary = buildAttendanceSummary(
+      attByStudent.get(sid) ?? { PRESENT: 0, ABSENT: 0, LATE: 0, EXCUSED: 0 },
+    );
+
+    return {
+      school,
+      academicYear: year,
+      termName,
+      student: {
+        _id: student._id,
+        firstName: student.firstName,
+        middleName: student.middleName,
+        lastName: student.lastName,
+        admissionNumber: student.admissionNumber,
+        upi: student.upi,
+        gender: student.gender,
+        photoUrl: student.photoUrl,
+        currentGradeId: termReport?.gradeId ?? gradeObj,
+        currentStreamId: termReport?.streamId ?? defaultStreamSnap,
+      },
+      termReport,
+      learningAreas,
+      summary,
+      attendanceSummary,
+    };
+  });
+
+  res.json({
+    success: true,
+    data: {
+      school,
+      academicYear: year,
+      termName,
+      grade: gradeObj,
+      stream: { _id: stream._id, name: stream.name },
+      reports,
+    },
   });
 });
 

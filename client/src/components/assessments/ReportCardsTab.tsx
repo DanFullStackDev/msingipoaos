@@ -3,16 +3,29 @@
 import { useCallback, useState } from 'react';
 import Link from 'next/link';
 import {
+  AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   FileText,
   Loader2,
+  Printer,
   Send,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import {
   Table,
@@ -22,12 +35,14 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { ErrorAlert, SimpleSelect } from '@/components/academics/shared';
+import { ConfirmDialog, ErrorAlert, SimpleSelect } from '@/components/academics/shared';
 import { useAsync } from '@/hooks/useAsync';
-import { assessmentsApi, getErrorMessage } from '@/lib/api';
+import { assessmentsApi, getErrorMessage, triggerBlobDownload } from '@/lib/api';
+import { useAuthStore } from '@/store/authStore';
 import {
   TERM_NAMES,
   type AcademicYear,
+  type AutoRemarksTarget,
   type Grade,
   type Role,
   type Stream,
@@ -45,6 +60,7 @@ export function ReportCardsTab({
   grades: Grade[];
   streams: Stream[];
 }) {
+  const userId = useAuthStore((s) => s.user?.id ?? '');
   const activeYear = years.find((y) => y.isCurrent) ?? years[0];
   const activeTerm = activeYear?.terms.find((t) => t.isCurrent)?.name ?? 'Term 1';
 
@@ -53,13 +69,23 @@ export function ReportCardsTab({
   const [gradeId, setGradeId] = useState('ALL');
   const [streamId, setStreamId] = useState('ALL');
 
+  const [readinessOpen, setReadinessOpen] = useState(true);
   const [publishing, setPublishing] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [publishConfirmOpen, setPublishConfirmOpen] = useState(false);
+  const [autoRemarkDialogOpen, setAutoRemarkDialogOpen] = useState(false);
+  const [autoRemarkTarget, setAutoRemarkTarget] = useState<AutoRemarksTarget>('CLASS_TEACHER');
+  const [autoDrafting, setAutoDrafting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const canPublish = role === 'SCHOOL_ADMIN' || role === 'DEPUTY_HEAD';
   const visibleStreams = gradeId === 'ALL' ? [] : streams.filter((s) => s.gradeId === gradeId);
+  const selectedStream = streamId !== 'ALL' ? streams.find((s) => s._id === streamId) ?? null : null;
+  const isStreamClassTeacher = Boolean(
+    selectedStream?.classTeacher?._id && selectedStream.classTeacher._id === userId,
+  );
+  const canManageStream = canPublish || isStreamClassTeacher;
 
   const fetcher = useCallback(
     () =>
@@ -72,6 +98,21 @@ export function ReportCardsTab({
     [yearId, termName, gradeId, streamId],
   );
   const { data, loading, error, reload } = useAsync(fetcher, Boolean(yearId));
+
+  const canFetchReadiness = Boolean(yearId && streamId !== 'ALL' && canManageStream);
+  const readinessFetcher = useCallback(
+    () =>
+      assessmentsApi.getReadiness({
+        academicYearId: yearId,
+        termName: termName as TermName,
+        streamId,
+      }),
+    [yearId, termName, streamId],
+  );
+  const { data: readiness, reload: reloadReadiness } = useAsync(readinessFetcher, canFetchReadiness);
+
+  const incompleteCoreSubjects =
+    readiness?.learningAreas.filter((la) => la.isCore && la.completionPercent < 100) ?? [];
 
   async function togglePublish(isPublished: boolean) {
     if (!yearId || streamId === 'ALL') return;
@@ -87,10 +128,42 @@ export function ReportCardsTab({
       });
       setNotice(res.message);
       reload();
+      reloadReadiness();
     } catch (err) {
       setActionError(getErrorMessage(err));
     } finally {
       setPublishing(false);
+    }
+  }
+
+  function handlePublishClick() {
+    if (incompleteCoreSubjects.length > 0) {
+      setPublishConfirmOpen(true);
+      return;
+    }
+    void togglePublish(true);
+  }
+
+  async function handleAutoDraftRemarks() {
+    if (!yearId || streamId === 'ALL') return;
+    setAutoDrafting(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const res = await assessmentsApi.autoDraftRemarks({
+        academicYearId: yearId,
+        termName: termName as TermName,
+        streamId,
+        target: canPublish ? autoRemarkTarget : 'CLASS_TEACHER',
+      });
+      setNotice(res.message);
+      setAutoRemarkDialogOpen(false);
+      reload();
+      reloadReadiness();
+    } catch (err) {
+      setActionError(getErrorMessage(err));
+    } finally {
+      setAutoDrafting(false);
     }
   }
 
@@ -105,14 +178,7 @@ export function ReportCardsTab({
         gradeId,
         streamId: streamId === 'ALL' ? undefined : streamId,
       });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(blob, filename);
       setNotice(`Downloaded ${filename}`);
     } catch (err) {
       setActionError(getErrorMessage(err));
@@ -122,6 +188,10 @@ export function ReportCardsTab({
   }
 
   const rows = data?.rows ?? [];
+  const batchPrintHref =
+    yearId && streamId !== 'ALL'
+      ? `/dashboard/assessments/stream-print?academicYearId=${encodeURIComponent(yearId)}&termName=${encodeURIComponent(termName)}&streamId=${encodeURIComponent(streamId)}`
+      : '';
 
   return (
     <div className="space-y-4">
@@ -173,6 +243,28 @@ export function ReportCardsTab({
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3">
+          {canManageStream && batchPrintHref && (
+            <>
+              <Button
+                variant="outline"
+                className="h-9"
+                onClick={() => {
+                  setAutoRemarkTarget('CLASS_TEACHER');
+                  setAutoRemarkDialogOpen(true);
+                }}
+              >
+                <Sparkles className="size-4 text-primary" /> Auto-Draft Missing Remarks
+              </Button>
+              <Button
+                variant="outline"
+                className="h-9"
+                nativeButton={false}
+                render={<Link href={batchPrintHref} />}
+              >
+                <Printer className="size-4 text-primary" /> Batch Print Stream
+              </Button>
+            </>
+          )}
           <Button
             variant="outline"
             className="h-9"
@@ -195,7 +287,7 @@ export function ReportCardsTab({
               <Button
                 className="h-9 font-semibold"
                 disabled={!yearId || streamId === 'ALL' || publishing}
-                onClick={() => void togglePublish(true)}
+                onClick={handlePublishClick}
               >
                 {publishing ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
                 Publish Stream Reports
@@ -204,6 +296,91 @@ export function ReportCardsTab({
           )}
         </div>
       </Card>
+
+      {/* Stream Assessment Readiness Matrix */}
+      {canFetchReadiness && readiness && (
+        <Card className="overflow-hidden border-slate-200 bg-white">
+          <button
+            type="button"
+            onClick={() => setReadinessOpen((v) => !v)}
+            className="flex w-full flex-wrap items-center justify-between gap-2 bg-slate-50 px-4 py-3 text-left"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-semibold text-slate-900">
+                Stream Readiness — {readiness.grade.name} {readiness.stream.name}
+              </span>
+              {incompleteCoreSubjects.length === 0 && readiness.learningAreas.length > 0 ? (
+                <Badge className="bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200">
+                  <CheckCircle2 className="size-3" /> All Core Subjects Complete
+                </Badge>
+              ) : (
+                <Badge className="bg-amber-50 text-amber-800 ring-1 ring-amber-200">
+                  <AlertTriangle className="size-3" /> {incompleteCoreSubjects.length} Core Incomplete
+                </Badge>
+              )}
+              {readiness.missingUpiCount > 0 && (
+                <Badge className="bg-red-50 text-red-700 ring-1 ring-red-200">
+                  {readiness.missingUpiCount} missing UPI
+                </Badge>
+              )}
+            </div>
+            <span className="flex items-center gap-2 text-xs text-slate-500">
+              <span>
+                Remarks: CT {readiness.classRemarksCount}/{readiness.totalStudents} · HT {readiness.headRemarksCount}/{readiness.totalStudents}
+              </span>
+              {readinessOpen ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+            </span>
+          </button>
+
+          {readinessOpen && (
+            <div className="space-y-3 border-t border-slate-100 p-4">
+              {readiness.missingUpiCount > 0 && (
+                <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                  <span>
+                    <strong>{readiness.missingUpiCount}</strong> learner
+                    {readiness.missingUpiCount === 1 ? ' is' : 's are'} missing a NEMIS UPI. Update profiles before uploading to the KNEC CBA portal.
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                {readiness.learningAreas.map((la) => {
+                  const done = la.completionPercent === 100 && readiness.totalStudents > 0;
+                  return (
+                    <div
+                      key={la.learningAreaId}
+                      className={`flex flex-col rounded-lg border px-3 py-2 text-xs ${
+                        done
+                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                          : 'border-amber-200 bg-amber-50/70 text-amber-950'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <span>{la.code}</span>
+                        <span className="font-normal opacity-80">· {la.name}</span>
+                        <Badge
+                          className={`ml-1 px-1.5 py-0 text-[10px] ${
+                            done
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-amber-500 text-white'
+                          }`}
+                        >
+                          {la.completionPercent}%
+                        </Badge>
+                      </div>
+                      <span className="mt-0.5 text-[11px] opacity-80">
+                        {la.assessedCount}/{readiness.totalStudents} assessed
+                        {la.assignedTeacherName ? ` · ${la.assignedTeacherName}` : ''}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </Card>
+      )}
 
       {notice && (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
@@ -257,7 +434,11 @@ export function ReportCardsTab({
                     </TableCell>
                     <TableCell>
                       <div className="font-medium text-slate-900">{name}</div>
-                      {student.upi && <div className="font-mono text-[11px] text-slate-500">UPI: {student.upi}</div>}
+                      {student.upi ? (
+                        <div className="font-mono text-[11px] text-slate-500">UPI: {student.upi}</div>
+                      ) : (
+                        <div className="text-[11px] font-medium text-red-600">Missing UPI</div>
+                      )}
                     </TableCell>
                     <TableCell>
                       {student.currentGradeId?.name} {student.currentStreamId?.name}
@@ -288,6 +469,57 @@ export function ReportCardsTab({
           </Table>
         )}
       </Card>
+
+      {/* Pre-Publish Incomplete Core Subjects Warning */}
+      <ConfirmDialog
+        open={publishConfirmOpen}
+        onOpenChange={setPublishConfirmOpen}
+        title="Publish incomplete stream reports?"
+        description={`Some core learning areas are below 100% completion: ${incompleteCoreSubjects.map((la) => `${la.name} (${la.completionPercent}%)`).join(', ')}. Publishing will make these report cards visible to parents and lock teacher edits.`}
+        confirmLabel="Publish Anyway"
+        confirmVariant="default"
+        onConfirm={async () => {
+          await togglePublish(true);
+        }}
+      />
+
+      {/* Auto-Draft Remarks Dialog */}
+      <Dialog open={autoRemarkDialogOpen} onOpenChange={setAutoRemarkDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Sparkles className="size-4 text-primary" /> Auto-Draft Missing CBE Remarks
+            </DialogTitle>
+            <DialogDescription>
+              Generates personalized, KICD CBE-aligned draft remarks only for learners whose remark is currently blank. Custom remarks are never overwritten.
+            </DialogDescription>
+          </DialogHeader>
+
+          {canPublish && (
+            <div className="space-y-1.5">
+              <Label>Remark Target</Label>
+              <SimpleSelect
+                value={autoRemarkTarget}
+                onValueChange={(v) => setAutoRemarkTarget(v as AutoRemarksTarget)}
+                options={[
+                  { value: 'CLASS_TEACHER', label: 'Class Teacher Remarks' },
+                  { value: 'HEAD_TEACHER', label: 'Head of Institution Remarks' },
+                ]}
+              />
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAutoRemarkDialogOpen(false)} disabled={autoDrafting}>
+              Cancel
+            </Button>
+            <Button onClick={() => void handleAutoDraftRemarks()} disabled={autoDrafting} className="font-semibold">
+              {autoDrafting ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+              {autoDrafting ? 'Drafting…' : 'Draft Missing Remarks'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

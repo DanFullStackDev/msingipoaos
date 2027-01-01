@@ -48,6 +48,17 @@ export interface SchoolSummary {
   subscriptionStatus: SubscriptionStatus;
 }
 
+export interface SchoolAdminSummary {
+  _id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string | null;
+  isActive: boolean;
+  mustChangePassword: boolean;
+  lastLogin: string | null;
+}
+
 /** Full school document as returned by GET /schools */
 export interface School {
   _id: string;
@@ -62,6 +73,9 @@ export interface School {
   subscriptionStatus: SubscriptionStatus;
   paystackSubaccountCode?: string;
   isActive: boolean;
+  suspensionReason?: string | null;
+  suspendedAt?: string | null;
+  admins?: SchoolAdminSummary[];
   createdAt: string;
   updatedAt: string;
 }
@@ -84,6 +98,7 @@ export interface OnboardSchoolPayload {
   email?: string;
   phone?: string;
   address?: string;
+  logoUrl?: string;
   levelsOffered: SchoolLevel[];
   admin: {
     firstName: string;
@@ -91,6 +106,31 @@ export interface OnboardSchoolPayload {
     email: string;
     phone?: string;
     password: string;
+  };
+}
+
+export interface UpdateSchoolPayload {
+  name?: string;
+  email?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  logoUrl?: string | null;
+  levelsOffered?: SchoolLevel[];
+}
+
+export interface UpdateSchoolStatusPayload {
+  subscriptionStatus?: SubscriptionStatus;
+  isActive?: boolean;
+  suspensionReason?: string | null;
+}
+
+export interface ResetSchoolAdminPasswordResult {
+  temporaryPassword: string;
+  admin: {
+    _id: string;
+    firstName: string;
+    lastName: string;
+    email: string;
   };
 }
 
@@ -1068,6 +1108,15 @@ export interface ReportCardLearningArea {
   entries: ReportCardEntry[];
 }
 
+export interface ReportAttendanceSummary {
+  present: number;
+  absent: number;
+  late: number;
+  excused: number;
+  totalDays: number;
+  attendanceRate: number | null;
+}
+
 export interface ReportCardResponse {
   school: {
     name: string;
@@ -1104,6 +1153,54 @@ export interface ReportCardResponse {
     overallRubric: CbeRubric | null;
     overallRubricLabel: string | null;
   };
+  attendanceSummary?: ReportAttendanceSummary;
+}
+
+export interface StreamReadinessLearningArea {
+  learningAreaId: string;
+  name: string;
+  code: string;
+  isCore: boolean;
+  assignedTeacherName?: string;
+  assessedCount: number;
+  completionPercent: number;
+}
+
+export interface StreamReadinessResponse {
+  academicYear: { _id: string; name: string };
+  termName: TermName;
+  grade: { _id: string; name: string; level: CurriculumLevel };
+  stream: { _id: string; name: string };
+  totalStudents: number;
+  missingUpiCount: number;
+  classRemarksCount: number;
+  headRemarksCount: number;
+  publishedCount: number;
+  learningAreas: StreamReadinessLearningArea[];
+}
+
+export type AutoRemarksTarget = 'CLASS_TEACHER' | 'HEAD_TEACHER';
+
+export interface AutoRemarksPayload {
+  academicYearId: string;
+  termName: TermName;
+  streamId: string;
+  target: AutoRemarksTarget;
+}
+
+export interface AutoRemarksResult {
+  updated: number;
+  skipped: number;
+  target: AutoRemarksTarget;
+}
+
+export interface StreamPrintResponse {
+  school: ReportCardResponse['school'];
+  academicYear: { _id: string; name: string };
+  termName: TermName;
+  grade: { _id: string; name: string; level: CurriculumLevel };
+  stream: { _id: string; name: string };
+  reports: ReportCardResponse[];
 }
 
 export interface PortfolioItem {

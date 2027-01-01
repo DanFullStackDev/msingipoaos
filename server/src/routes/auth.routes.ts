@@ -25,10 +25,32 @@ const loginLimiter = rateLimit({
   },
 });
 
+const refreshLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Too many session refresh requests. Please try again shortly.',
+  },
+});
+
+const changePasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Too many password change attempts. Please try again after 15 minutes.',
+  },
+});
+
 router.post('/login', loginLimiter, validateBody(loginSchema), login);
-router.post('/refresh', refresh);
+router.post('/refresh', refreshLimiter, refresh);
 router.post('/logout', logout);
-router.post('/change-password', protect, validateBody(changePasswordSchema), changePassword);
+router.post('/change-password', changePasswordLimiter, protect, validateBody(changePasswordSchema), changePassword);
 router.get('/me', protect, me);
 
 export default router;

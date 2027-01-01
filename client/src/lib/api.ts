@@ -1,4 +1,5 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
+import { useAcademicStore } from '@/store/academicStore';
 import { useAuthStore } from '@/store/authStore';
 import type {
   AcademicYear,
@@ -12,6 +13,8 @@ import type {
   AttendanceSession,
   AttendanceSheetResponse,
   AuthUser,
+  AutoRemarksPayload,
+  AutoRemarksResult,
   BoardingStatus,
   BulkCreateStreamsPayload,
   BulkCreateStreamsResult,
@@ -60,6 +63,7 @@ import type {
   PromoteStudentsPayload,
   PromoteStudentsResult,
   ReportCardResponse,
+  ResetSchoolAdminPasswordResult,
   Role,
   RolloverYearPayload,
   RolloverYearResult,
@@ -71,6 +75,8 @@ import type {
   StaffMember,
   StaffReportCardsResponse,
   Stream,
+  StreamPrintResponse,
+  StreamReadinessResponse,
   Student,
   StudentSibling,
   StudentStatus,
@@ -79,6 +85,8 @@ import type {
   TermName,
   TermReport,
   UpdateFeeStructurePayload,
+  UpdateSchoolPayload,
+  UpdateSchoolStatusPayload,
   UpdateStaffPayload,
   UpdateStudentPayload,
   YearPayload,
@@ -102,13 +110,40 @@ api.interceptors.request.use((config) => {
 
 type RetryableRequestConfig = InternalAxiosRequestConfig & { _retry?: boolean };
 
+export const SUSPENSION_REASON_STORAGE_KEY = 'msingipoaos_suspension_reason';
+
+type SuspensionErrorBody = {
+  code?: string;
+  suspensionReason?: string | null;
+};
+
 let refreshPromise: Promise<LoginResponse> | null = null;
 
-function redirectToExpiredLogin() {
-  useAuthStore.getState().logout();
+function redirectToLogin(search: string) {
   if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
-    window.location.assign('/login?expired=1');
+    window.location.assign(`/login${search}`);
   }
+}
+
+function redirectToExpiredLogin() {
+  useAcademicStore.getState().reset();
+  useAuthStore.getState().logout();
+  redirectToLogin('?expired=1');
+}
+
+function handleSchoolSuspended(reason?: string | null) {
+  useAcademicStore.getState().reset();
+  useAuthStore.getState().logout();
+  if (typeof window !== 'undefined') {
+    try {
+      if (reason) window.sessionStorage.setItem(SUSPENSION_REASON_STORAGE_KEY, reason);
+      else window.sessionStorage.removeItem(SUSPENSION_REASON_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors in restricted browsing modes.
+    }
+  }
+  void axios.post(`${baseURL}/auth/logout`, {}, { withCredentials: true, timeout: 5_000 }).catch(() => undefined);
+  redirectToLogin('?suspended=1');
 }
 
 // Single-flight refresh interceptor: on 401, attempt one /auth/refresh using the HTTP-only cookie.
@@ -117,13 +152,26 @@ api.interceptors.response.use(
   async (error: AxiosError) => {
     const originalConfig = error.config as RetryableRequestConfig | undefined;
     const url = originalConfig?.url ?? '';
+    const status = error.response?.status;
+    const errData = error.response?.data as SuspensionErrorBody | undefined;
+
+    if (
+      !url.includes('/auth/login') &&
+      !url.includes('/auth/logout') &&
+      (status === 401 || status === 403) &&
+      errData?.code === 'SCHOOL_SUSPENDED'
+    ) {
+      handleSchoolSuspended(errData.suspensionReason);
+      return Promise.reject(error);
+    }
+
     const isSkipRefreshCall =
       url.includes('/auth/login') ||
       url.includes('/auth/refresh') ||
       url.includes('/auth/logout') ||
       url.includes('/auth/change-password');
 
-    if (error.response?.status !== 401 || !originalConfig || isSkipRefreshCall) {
+    if (status !== 401 || !originalConfig || isSkipRefreshCall) {
       return Promise.reject(error);
     }
 
@@ -146,7 +194,14 @@ api.interceptors.response.use(
       useAuthStore.getState().setAuth(refreshed);
       originalConfig.headers.set('Authorization', `Bearer ${refreshed.token}`);
       return api(originalConfig);
-    } catch {
+    } catch (refreshErr) {
+      if (axios.isAxiosError(refreshErr)) {
+        const refreshData = refreshErr.response?.data as SuspensionErrorBody | undefined;
+        if (refreshData?.code === 'SCHOOL_SUSPENDED') {
+          handleSchoolSuspended(refreshData.suspensionReason);
+          return Promise.reject(error);
+        }
+      }
       redirectToExpiredLogin();
       return Promise.reject(error);
     }
@@ -204,6 +259,27 @@ export const schoolsApi = {
   create: async (payload: OnboardSchoolPayload) => {
     const { data } = await api.post<ApiEnvelope<{ school: School }>>('/schools', payload);
     return data.data.school;
+  },
+  update: async (id: string, payload: UpdateSchoolPayload) => {
+    const { data } = await api.patch<ApiEnvelope<{ school: School }> & { message: string }>(
+      `/schools/${id}`,
+      payload,
+    );
+    return data.data.school;
+  },
+  updateStatus: async (id: string, payload: UpdateSchoolStatusPayload) => {
+    const { data } = await api.patch<ApiEnvelope<{ school: School }> & { message: string }>(
+      `/schools/${id}/status`,
+      payload,
+    );
+    return data.data.school;
+  },
+  resetAdminPassword: async (id: string, userId: string, payload?: { password?: string }) => {
+    const { data } = await api.post<ApiEnvelope<ResetSchoolAdminPasswordResult> & { message: string }>(
+      `/schools/${id}/admins/${userId}/reset-password`,
+      payload ?? {},
+    );
+    return data.data;
   },
 };
 
@@ -530,6 +606,20 @@ export const assessmentsApi = {
         payload,
       )
     ).data,
+
+  getReadiness: async (params: { academicYearId: string; termName: TermName; streamId: string }) =>
+    (await api.get<ApiEnvelope<StreamReadinessResponse>>('/assessments/readiness', { params })).data.data,
+
+  autoDraftRemarks: async (payload: AutoRemarksPayload) =>
+    (
+      await api.post<ApiEnvelope<AutoRemarksResult> & { message: string }>(
+        '/assessments/report-cards/auto-remarks',
+        payload,
+      )
+    ).data,
+
+  getStreamPrint: async (params: { academicYearId: string; termName: TermName; streamId: string }) =>
+    (await api.get<ApiEnvelope<StreamPrintResponse>>('/assessments/report-cards/stream-print', { params })).data.data,
 
   downloadKnecCsv: async (params: {
     academicYearId: string;

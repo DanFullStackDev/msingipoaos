@@ -26,6 +26,8 @@ const schoolSchema = new Schema(
     },
     paystackSubaccountCode: { type: String, trim: true },
     isActive: { type: Boolean, default: true },
+    suspensionReason: { type: String, trim: true, default: null },
+    suspendedAt: { type: Date, default: null },
   },
   { timestamps: true },
 );

@@ -78,6 +78,15 @@ export const publishReportsSchema = z.object({
   isPublished: z.boolean().default(true),
 });
 
+export const autoRemarksSchema = z.object({
+  academicYearId: objectIdString('academic year'),
+  termName: z.enum(TERM_NAMES, { error: 'Select a valid term' }),
+  streamId: objectIdString('stream'),
+  target: z.enum(['CLASS_TEACHER', 'HEAD_TEACHER'], {
+    error: 'Target must be CLASS_TEACHER or HEAD_TEACHER',
+  }),
+});
+
 export const createPortfolioSchema = z.object({
   studentId: objectIdString('student'),
   academicYearId: objectIdString('academic year').optional(),

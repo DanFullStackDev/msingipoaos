@@ -6,12 +6,15 @@ import {
   REPORT_REMARK_ROLES,
 } from '../constants';
 import {
+  autoDraftStreamRemarks,
   bulkUpsertAssessments,
   createPortfolio,
   deletePortfolio,
   exportKnecCsv,
   getAssessmentGrid,
   getReportCard,
+  getStreamReadiness,
+  getStreamReportCardsPrint,
   listPortfolios,
   listReportCards,
   publishStreamReports,
@@ -20,6 +23,7 @@ import {
 import { authorize, protect, requireTenant } from '../middleware/auth.middleware';
 import { validateBody } from '../middleware/error.middleware';
 import {
+  autoRemarksSchema,
   bulkUpsertAssessmentsSchema,
   createPortfolioSchema,
   publishReportsSchema,
@@ -39,9 +43,12 @@ const publishers = authorize(...ACADEMIC_WRITE_ROLES);
 router.get('/grid', staff, getAssessmentGrid);
 router.post('/bulk-upsert', staff, validateBody(bulkUpsertAssessmentsSchema), bulkUpsertAssessments);
 
-// Report cards & publishing (static routes before :studentId)
+// Report cards, readiness, auto-remarks & publishing (static routes before :studentId)
+router.get('/readiness', remarkWriters, getStreamReadiness);
 router.get('/report-cards', access, listReportCards);
 router.post('/report-cards/publish', publishers, validateBody(publishReportsSchema), publishStreamReports);
+router.post('/report-cards/auto-remarks', remarkWriters, validateBody(autoRemarksSchema), autoDraftStreamRemarks);
+router.get('/report-cards/stream-print', remarkWriters, getStreamReportCardsPrint);
 router.get('/report-card/:studentId', access, getReportCard);
 router.put('/report-card/:studentId/remarks', remarkWriters, validateBody(updateReportRemarksSchema), updateReportRemarks);
 

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { env } from '../config/env';
 import { User } from '../models/User';
 import { School } from '../models/School';
+import { SCHOOL_SUSPENDED_MSG } from '../middleware/auth.middleware';
 import { AppError, asyncHandler } from '../utils/http';
 import { signAccessToken, signRefreshToken, verifyRefreshToken } from '../utils/jwt';
 
@@ -130,9 +131,11 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
   let school = null;
   if (user.schoolId) {
     school = await School.findById(user.schoolId).lean();
-    if (!school) throw new AppError(403, 'School not found');
-    if (!school.isActive || school.subscriptionStatus === 'SUSPENDED') {
-      throw new AppError(403, 'This school account is inactive or suspended');
+    if (!school || !school.isActive || school.subscriptionStatus === 'SUSPENDED') {
+      throw new AppError(403, SCHOOL_SUSPENDED_MSG, undefined, {
+        code: 'SCHOOL_SUSPENDED',
+        suspensionReason: school?.suspensionReason ?? null,
+      });
     }
   }
 
@@ -182,7 +185,10 @@ export const refresh = asyncHandler(async (req: Request, res: Response) => {
     school = await School.findById(user.schoolId).lean();
     if (!school || !school.isActive || school.subscriptionStatus === 'SUSPENDED') {
       clearRefreshCookie(res);
-      throw new AppError(401, 'This school account is inactive or suspended');
+      throw new AppError(401, SCHOOL_SUSPENDED_MSG, undefined, {
+        code: 'SCHOOL_SUSPENDED',
+        suspensionReason: school?.suspensionReason ?? null,
+      });
     }
   }
 
@@ -217,7 +223,10 @@ export const changePassword = asyncHandler(async (req: Request, res: Response) =
   if (user.schoolId) {
     school = await School.findById(user.schoolId).lean();
     if (!school || !school.isActive || school.subscriptionStatus === 'SUSPENDED') {
-      throw new AppError(403, 'This school account is inactive or suspended');
+      throw new AppError(403, SCHOOL_SUSPENDED_MSG, undefined, {
+        code: 'SCHOOL_SUSPENDED',
+        suspensionReason: school?.suspensionReason ?? null,
+      });
     }
   }
 
@@ -241,7 +250,13 @@ export const me = asyncHandler(async (req: Request, res: Response) => {
   let school = null;
   if (user.schoolId) {
     const s = await School.findById(user.schoolId).lean();
-    school = s ? publicSchool(s) : null;
+    if (!s || !s.isActive || s.subscriptionStatus === 'SUSPENDED') {
+      throw new AppError(403, SCHOOL_SUSPENDED_MSG, undefined, {
+        code: 'SCHOOL_SUSPENDED',
+        suspensionReason: s?.suspensionReason ?? null,
+      });
+    }
+    school = publicSchool(s);
   }
   res.json({ success: true, data: { user: publicUser(user), school } });
 });

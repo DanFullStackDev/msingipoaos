@@ -1,13 +1,22 @@
 'use client';
 
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useState, useSyncExternalStore } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import axios from 'axios';
 import { z } from 'zod';
-import { AlertCircle, BookOpenCheck, GraduationCap, Loader2, ShieldCheck, Wallet } from 'lucide-react';
+import {
+  AlertCircle,
+  BookOpenCheck,
+  GraduationCap,
+  Loader2,
+  ShieldAlert,
+  ShieldCheck,
+  Wallet,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { authApi, getErrorMessage } from '@/lib/api';
+import { authApi, getErrorMessage, SUSPENSION_REASON_STORAGE_KEY } from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
 
 const loginSchema = z.object({
@@ -28,6 +37,16 @@ function Brand({ light = false }: { light?: boolean }) {
   );
 }
 
+const subscribeNoop = () => () => {};
+const getServerSuspensionReason = () => null;
+function getClientSuspensionReason(): string | null {
+  try {
+    return window.sessionStorage.getItem(SUSPENSION_REASON_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
@@ -36,10 +55,23 @@ function LoginForm() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
+  const isSuspendedQuery = params.get('suspended') === '1';
+  const storedSuspensionReason = useSyncExternalStore(
+    subscribeNoop,
+    isSuspendedQuery ? getClientSuspensionReason : getServerSuspensionReason,
+    getServerSuspensionReason,
+  );
+  const [suspendedNotice, setSuspendedNotice] = useState<{ active: boolean; reason: string | null }>({
+    active: isSuspendedQuery,
+    reason: null,
+  });
   const [error, setError] = useState<string | null>(
-    params.get('expired') ? 'Your session has expired. Please sign in again.' : null,
+    !isSuspendedQuery && params.get('expired') ? 'Your session has expired. Please sign in again.' : null,
   );
   const [loading, setLoading] = useState(false);
+
+  const displayedSuspensionReason =
+    suspendedNotice.reason ?? (suspendedNotice.active && isSuspendedQuery ? storedSuspensionReason : null);
 
   useEffect(() => {
     if (hasHydrated && token) {
@@ -50,6 +82,12 @@ function LoginForm() {
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setSuspendedNotice({ active: false, reason: null });
+    try {
+      window.sessionStorage.removeItem(SUSPENSION_REASON_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors.
+    }
 
     const parsed = loginSchema.safeParse({ email, password });
     if (!parsed.success) {
@@ -65,6 +103,14 @@ function LoginForm() {
       setAuth(data);
       router.replace(data.user.mustChangePassword ? '/dashboard/change-password' : '/dashboard');
     } catch (err) {
+      if (axios.isAxiosError(err)) {
+        const body = err.response?.data as { code?: string; suspensionReason?: string | null } | undefined;
+        if (body?.code === 'SCHOOL_SUSPENDED') {
+          setSuspendedNotice({ active: true, reason: body.suspensionReason ?? null });
+          setLoading(false);
+          return;
+        }
+      }
       setError(getErrorMessage(err, 'Unable to sign in. Please try again.'));
       setLoading(false);
     }
@@ -72,6 +118,27 @@ function LoginForm() {
 
   return (
     <form onSubmit={onSubmit} className="space-y-5" noValidate>
+      {suspendedNotice.active && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 p-3.5 text-sm text-red-800"
+        >
+          <ShieldAlert className="mt-0.5 size-5 shrink-0 text-red-600" />
+          <div className="space-y-1">
+            <p className="font-semibold text-red-900">School Account Suspended</p>
+            <p className="text-red-700">
+              Your school&apos;s access to MsingiPoaOS is currently paused. Please contact your school director or
+              MsingiPoaOS support for assistance.
+            </p>
+            {displayedSuspensionReason && (
+              <p className="rounded bg-red-100/80 px-2 py-1 text-xs font-medium text-red-900">
+                Reason: {displayedSuspensionReason}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
       {error && (
         <div
           role="alert"
@@ -136,7 +203,7 @@ export default function LoginPage() {
           <ul className="space-y-4 text-sm">
             {[
               { icon: BookOpenCheck, text: 'CBE assessment from PP1 to Grade 9 — EE, ME, AE, BE rubrics.' },
-              { icon: Wallet, text: 'Fee structures, invoices and Paystack payments in one place.' },
+              { icon: Wallet, text: 'Fee structures, term invoices, M-Pesa/Bank fee tracking and official receipts.' },
               { icon: ShieldCheck, text: 'Every school’s data is isolated and securely separated.' },
             ].map(({ icon: Icon, text }) => (
               <li key={text} className="flex items-start gap-3">

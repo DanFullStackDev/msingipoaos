@@ -142,7 +142,9 @@
   #printable-statement,
   #printable-statement *,
   #printable-report-card,
-  #printable-report-card * {
+  #printable-report-card *,
+  #printable-report-book,
+  #printable-report-book * {
     visibility: visible;
   }
   #printable-receipt,
@@ -158,7 +160,8 @@
     box-shadow: none !important;
     border: none !important;
   }
-  #printable-report-card {
+  #printable-report-card,
+  #printable-report-book {
     position: absolute;
     left: 0;
     top: 0;
@@ -168,6 +171,20 @@
     color: #0f172a !important;
     box-shadow: none !important;
     border: none !important;
+  }
+  .report-book-page {
+    break-after: page;
+    page-break-after: always;
+  }
+  .report-book-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+  .report-avoid-break,
+  #printable-report-card tr,
+  #printable-report-book tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
   .no-print {
     display: none !important;

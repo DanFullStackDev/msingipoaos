@@ -1,8 +1,8 @@
 'use client';
 
-import { Suspense, useCallback, useState } from 'react';
+import { Suspense, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { AlertTriangle, ArrowLeft, CheckCircle2, Clock, Loader2, Printer, XCircle } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -12,18 +12,30 @@ import { useAsync } from '@/hooks/useAsync';
 import { financeApi } from '@/lib/api';
 import { formatDateTime, formatKes } from '@/lib/format';
 import { useAuthStore } from '@/store/authStore';
-import { PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS } from '@/types';
+import { FINANCE_ACCESS_ROLES, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS } from '@/types';
 
 function VerifyPaymentContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const reference = searchParams.get('reference') ?? searchParams.get('trxref') ?? '';
   const token = useAuthStore((s) => s.token);
+  const role = useAuthStore((s) => s.user?.role);
   const hasHydrated = useAuthStore((s) => s.hasHydrated);
   const [receiptOpen, setReceiptOpen] = useState(false);
 
-  const canVerify = Boolean(hasHydrated && token && reference);
+  const hasAccess = Boolean(role && FINANCE_ACCESS_ROLES.includes(role));
+
+  useEffect(() => {
+    if (hasHydrated && role && !hasAccess) {
+      router.replace('/dashboard');
+    }
+  }, [hasHydrated, role, hasAccess, router]);
+
+  const canVerify = Boolean(hasHydrated && token && hasAccess && reference);
   const fetcher = useCallback(() => financeApi.verifyPaystack(reference), [reference]);
   const { data, loading, error } = useAsync(fetcher, canVerify);
+
+  if (role && !hasAccess) return null;
 
   if (!reference) {
     return (
